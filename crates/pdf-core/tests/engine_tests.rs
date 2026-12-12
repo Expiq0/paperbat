@@ -796,3 +796,291 @@ fn v1_exporters_and_pro_tools() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn kerning_line_merge_exact_widths_and_unified_edit_replace() {
+    use lopdf::{
+        Document, Object, Stream,
+        content::{Content, Operation},
+    };
+
+    let dir = temp_dir("kerning_merge");
+    let src_pdf = dir.join("kerning_toc.pdf");
+
+    // Build a realistic Word-style PDF page with:
+    // 1. Consecutive `Tj` ops without `Td` (`BAB II KAJIAN PUST` + `AKA`)
+    // 2. Kerning-split `Tm` runs on one TOC line (`2.1.3 `, `A`, `sesmen `, `A`, `utentik dan `, `A`, `sesmen`)
+    //    plus a far-right page number `7` at x=515
+    // 3. Faux-bold duplicate draw (`DAFTAR ISI` drawn twice 0.35 pt apart)
+    let mut doc = Document::with_version("1.5");
+    let pages_id = doc.new_object_id();
+    let font_times_id = doc.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "Times-Roman",
+        "Encoding" => "WinAnsiEncoding",
+    });
+    let font_times_bold_id = doc.add_object(dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "Times-Bold",
+        "Encoding" => "WinAnsiEncoding",
+    });
+    let resources_id = doc.add_object(dictionary! {
+        "Font" => dictionary! {
+            "F1" => font_times_id,
+            "F2" => font_times_bold_id,
+        },
+    });
+
+    let ops = vec![
+        Operation::new("BT", vec![]),
+        // Line 1: Faux-bold duplicate draw of title
+        Operation::new("Tf", vec!["F2".into(), 14.into()]),
+        Operation::new(
+            "Tm",
+            vec![
+                1.into(),
+                0.into(),
+                0.into(),
+                1.into(),
+                240.into(),
+                760.into(),
+            ],
+        ),
+        Operation::new("Tj", vec![Object::string_literal("DAFTAR ISI")]),
+        Operation::new(
+            "Tm",
+            vec![
+                1.into(),
+                0.into(),
+                0.into(),
+                1.into(),
+                240.35.into(),
+                760.into(),
+            ],
+        ),
+        Operation::new("Tj", vec![Object::string_literal("DAFTAR ISI")]),
+        // Line 2: Two consecutive Tj ops with NO Td/Tm between them (must advance tm and merge!)
+        Operation::new("Tf", vec!["F1".into(), 12.into()]),
+        Operation::new(
+            "Tm",
+            vec![
+                1.into(),
+                0.into(),
+                0.into(),
+                1.into(),
+                100.into(),
+                700.into(),
+            ],
+        ),
+        Operation::new("Tj", vec![Object::string_literal("BAB II KAJIAN PUST")]),
+        Operation::new("Tj", vec![Object::string_literal("AKA")]),
+        // Line 3: Word-style kerning splits + distant right-aligned TOC page number `7`
+        Operation::new(
+            "Tm",
+            vec![
+                1.into(),
+                0.into(),
+                0.into(),
+                1.into(),
+                115.into(),
+                675.into(),
+            ],
+        ),
+        Operation::new("Tj", vec![Object::string_literal("2.1.3")]),
+        Operation::new(
+            "Tm",
+            vec![
+                1.into(),
+                0.into(),
+                0.into(),
+                1.into(),
+                145.into(),
+                675.into(),
+            ],
+        ),
+        Operation::new("Tj", vec![Object::string_literal("A")]),
+        Operation::new(
+            "Tm",
+            vec![
+                1.into(),
+                0.into(),
+                0.into(),
+                1.into(),
+                153.5.into(),
+                675.into(),
+            ],
+        ),
+        Operation::new("Tj", vec![Object::string_literal("sesmen ")]),
+        Operation::new(
+            "Tm",
+            vec![
+                1.into(),
+                0.into(),
+                0.into(),
+                1.into(),
+                192.into(),
+                675.into(),
+            ],
+        ),
+        Operation::new("Tj", vec![Object::string_literal("A")]),
+        Operation::new(
+            "Tm",
+            vec![
+                1.into(),
+                0.into(),
+                0.into(),
+                1.into(),
+                200.5.into(),
+                675.into(),
+            ],
+        ),
+        Operation::new("Tj", vec![Object::string_literal("utentik dan ")]),
+        Operation::new(
+            "Tm",
+            vec![
+                1.into(),
+                0.into(),
+                0.into(),
+                1.into(),
+                258.into(),
+                675.into(),
+            ],
+        ),
+        Operation::new("Tj", vec![Object::string_literal("A")]),
+        Operation::new(
+            "Tm",
+            vec![
+                1.into(),
+                0.into(),
+                0.into(),
+                1.into(),
+                266.5.into(),
+                675.into(),
+            ],
+        ),
+        Operation::new("Tj", vec![Object::string_literal("sesmen Berbasis Proses")]),
+        // Distant right column page number `7`
+        Operation::new(
+            "Tm",
+            vec![
+                1.into(),
+                0.into(),
+                0.into(),
+                1.into(),
+                515.into(),
+                675.into(),
+            ],
+        ),
+        Operation::new("Tj", vec![Object::string_literal("7")]),
+        Operation::new("ET", vec![]),
+    ];
+
+    let content_bytes = Content { operations: ops }.encode().unwrap();
+    let content_id = doc.add_object(Stream::new(dictionary! {}, content_bytes));
+    let page_id = doc.add_object(dictionary! {
+        "Type" => "Page",
+        "Parent" => pages_id,
+        "MediaBox" => vec![0.into(), 0.into(), 595.into(), 842.into()],
+        "Resources" => resources_id,
+        "Contents" => content_id,
+    });
+    doc.objects.insert(
+        pages_id,
+        Object::Dictionary(dictionary! {
+            "Type" => "Pages",
+            "Kids" => vec![page_id.into()],
+            "Count" => 1,
+        }),
+    );
+    let catalog_id = doc.add_object(dictionary! {
+        "Type" => "Catalog",
+        "Pages" => pages_id,
+    });
+    doc.trailer.set("Root", catalog_id);
+    doc.save(&src_pdf).unwrap();
+
+    // 1. Inspect: must merge cleanly into 4 non-overlapping blocks (NO double boxes!)
+    let inspected = inspect_page_elements(&src_pdf, 1).unwrap();
+    let texts: Vec<&str> = inspected
+        .text_blocks
+        .iter()
+        .map(|b| b.text.as_str())
+        .collect();
+    assert_eq!(
+        texts,
+        vec![
+            "DAFTAR ISI",
+            "BAB II KAJIAN PUSTAKA",
+            "2.1.3 Asesmen Autentik dan Asesmen Berbasis Proses",
+            "7",
+        ],
+        "unexpected merged blocks: {texts:?}"
+    );
+    assert!(inspected.text_blocks[0].is_bold);
+    assert_eq!(inspected.text_blocks[0].font_family, "serif");
+    assert_eq!(inspected.text_blocks[0].op_indices.len(), 2);
+    assert_eq!(inspected.text_blocks[1].op_indices.len(), 2);
+    assert_eq!(inspected.text_blocks[2].op_indices.len(), 7);
+    // Page number `7` must have a tight box (not an oversized 1.2em fallback)
+    assert!(
+        inspected.text_blocks[3].width * inspected.page_width_pt < 10.0,
+        "digit box too wide: {} pt",
+        inspected.text_blocks[3].width * inspected.page_width_pt
+    );
+    // Zero horizontal overlap between TOC title and page number `7`
+    assert!(
+        inspected.text_blocks[2].x + inspected.text_blocks[2].width < inspected.text_blocks[3].x
+    );
+
+    // 2. Edit the merged 7-op TOC line in-place: ALL 7 fragments must be cleanly replaced
+    let edited_pdf = dir.join("kerning_edited.pdf");
+    edit_text_block_in_place(
+        &src_pdf,
+        1,
+        inspected.text_blocks[2].op_index,
+        "2.1.3 Evaluasi Proses Pemrograman",
+        None,
+        None,
+        None,
+        None,
+        false,
+        &edited_pdf,
+    )
+    .unwrap();
+    let after_edit = inspect_page_elements(&edited_pdf, 1).unwrap();
+    let edited_texts: Vec<&str> = after_edit
+        .text_blocks
+        .iter()
+        .map(|b| b.text.as_str())
+        .collect();
+    assert_eq!(
+        edited_texts,
+        vec![
+            "DAFTAR ISI",
+            "BAB II KAJIAN PUSTAKA",
+            "2.1.3 Evaluasi Proses Pemrograman",
+            "7",
+        ],
+        "leftover fragments after editing merged line: {edited_texts:?}"
+    );
+
+    // 3. Find & Replace across kerning-split word ("Asesmen" split as "A" + "sesmen")
+    let fnr_pdf = dir.join("kerning_fnr.pdf");
+    let replaced_count =
+        find_and_replace_text(&src_pdf, "Asesmen", "Evaluasi", Some(1), &fnr_pdf).unwrap();
+    assert_eq!(replaced_count, 2);
+    let after_fnr = inspect_page_elements(&fnr_pdf, 1).unwrap();
+    let fnr_line = after_fnr
+        .text_blocks
+        .iter()
+        .find(|b| b.text.starts_with("2.1.3"))
+        .expect("updated TOC line missing");
+    assert_eq!(
+        fnr_line.text,
+        "2.1.3 Evaluasi Autentik dan Evaluasi Berbasis Proses"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

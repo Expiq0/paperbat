@@ -240,6 +240,47 @@ fn strip_pdf_ext(name: &str) -> String {
     }
 }
 
+fn css_font_family(family: &str) -> &'static str {
+    match family {
+        "serif" => "'Times New Roman', Times, Georgia, serif",
+        "mono" => "'Courier New', Courier, monospace",
+        _ => "Helvetica, Arial, sans-serif",
+    }
+}
+
+/// Measure the browser's natural width (in px at 100px font size) for a PDF text span using
+/// a cached offscreen 2D canvas so `.pdf-text-span` can apply an exact `scaleX(...)` transform
+/// that locks selection highlights 1:1 onto the rendered PDF glyphs at any zoom or DPI.
+fn measure_text_width_at_100px(
+    text: &str,
+    family: &str,
+    is_bold: bool,
+    is_italic: bool,
+) -> Option<f32> {
+    thread_local! {
+        static MEASURE_CTX: std::cell::RefCell<Option<web_sys::CanvasRenderingContext2d>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    MEASURE_CTX.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        if guard.is_none()
+            && let Some(doc) = web_sys::window().and_then(|w| w.document())
+            && let Ok(el) = doc.create_element("canvas")
+            && let Ok(canvas) = el.dyn_into::<web_sys::HtmlCanvasElement>()
+            && let Ok(Some(ctx_obj)) = canvas.get_context("2d")
+            && let Ok(ctx) = ctx_obj.dyn_into::<web_sys::CanvasRenderingContext2d>()
+        {
+            *guard = Some(ctx);
+        }
+        let ctx = guard.as_ref()?;
+        let style = if is_italic { "italic " } else { "" };
+        let weight = if is_bold { "700 " } else { "400 " };
+        let font_spec = format!("{style}{weight}100px {}", css_font_family(family));
+        ctx.set_font(&font_spec);
+        ctx.measure_text(text).ok().map(|m| m.width() as f32)
+    })
+}
+
 fn copy_to_clipboard(text: &str) -> bool {
     let Some(win) = web_sys::window() else {
         return false;
@@ -3112,32 +3153,37 @@ pub fn DocumentStudio(
                                                 let Some(content) = editable_content.get() else {
                                                     return ().into_any();
                                                 };
-                                                let page_h_px = rendered
-                                                    .with(|r| r.as_ref().map(|p| p.height as f32).unwrap_or(1000.0));
-                                                let mut blocks = content.text_blocks;
-                                                // Natural top-to-bottom, left-to-right reading order for clean multi-line drag selection
-                                                blocks.sort_by(|a, b| {
-                                                    let row_a = (a.y * 120.0).round() as i32;
-                                                    let row_b = (b.y * 120.0).round() as i32;
-                                                    row_a.cmp(&row_b).then_with(|| a.x.total_cmp(&b.x))
-                                                });
-                                                let spans = blocks.into_iter().map(|tb| {
-                                                    let fs_px = (tb.height * page_h_px * 0.82).clamp(7.0, 96.0);
+                                                let page_w_pt = content.page_width_pt.max(1.0);
+                                                let page_h_pt = content.page_height_pt.max(1.0);
+                                                let spans = content.text_blocks.into_iter().map(|tb| {
+                                                    let fs_cqh = ((tb.font_size / page_h_pt) * 100.0).clamp(0.4, 25.0);
+                                                    let target_w_pt = tb.width * page_w_pt;
+                                                    let natural_w_pt = measure_text_width_at_100px(
+                                                        &tb.text,
+                                                        &tb.font_family,
+                                                        tb.is_bold,
+                                                        tb.is_italic,
+                                                    )
+                                                    .map(|w100| w100 * (tb.font_size / 100.0))
+                                                    .unwrap_or(target_w_pt);
+                                                    let scale_x = if natural_w_pt > 0.5 {
+                                                        (target_w_pt / natural_w_pt).clamp(0.45, 2.25)
+                                                    } else {
+                                                        1.0
+                                                    };
+                                                    let css_family = css_font_family(&tb.font_family);
+                                                    let weight = if tb.is_bold { "700" } else { "400" };
+                                                    let font_style = if tb.is_italic { "italic" } else { "normal" };
                                                     let style_str = format!(
-                                                        "left:{:.4}%;top:{:.4}%;min-width:{:.4}%;height:{:.4}%;font-size:{:.2}px;",
+                                                        "left:{:.4}%;top:{:.4}%;height:{:.4}%;font-size:{:.4}cqh;font-family:{css_family};font-weight:{weight};font-style:{font_style};transform:scaleX({:.4});",
                                                         tb.x * 100.0,
                                                         tb.y * 100.0,
-                                                        tb.width * 100.0,
                                                         tb.height * 100.0,
-                                                        fs_px,
+                                                        fs_cqh,
+                                                        scale_x,
                                                     );
-                                                    let display = if tb.text.ends_with(char::is_whitespace) {
-                                                        tb.text
-                                                    } else {
-                                                        format!("{} ", tb.text)
-                                                    };
                                                     view! {
-                                                        <span class="pdf-text-span" style=style_str>{display}</span>
+                                                        <div class="pdf-text-span" style=style_str>{tb.text}</div>
                                                     }
                                                 }).collect_view();
                                                 view! {
@@ -3214,7 +3260,8 @@ pub fn DocumentStudio(
                                                                 set_edit_block_value.set(tb_for_click.text.clone());
                                                                 set_edit_block_font_size.set(tb_for_click.font_size);
                                                                 set_edit_block_bold.set(
-                                                                    tb_for_click.font_name.to_ascii_lowercase().contains("bold")
+                                                                    tb_for_click.is_bold
+                                                                        || tb_for_click.font_name.to_ascii_lowercase().contains("bold")
                                                                 );
                                                                 set_selected_text_block.set(Some(tb_for_click.clone()));
                                                             }

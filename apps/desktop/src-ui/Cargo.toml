@@ -24,6 +24,7 @@ web-sys = { version = "0.3", features = [
     "HtmlSelectElement",
     "HtmlCanvasElement",
     "CanvasRenderingContext2d",
+    "TextMetrics",
     "DomRect",
     "KeyboardEvent",
     "MouseEvent",

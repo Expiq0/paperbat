@@ -172,6 +172,8 @@ pub struct PdfSummary {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EditableTextBlock {
     pub op_index: usize,
+    #[serde(default)]
+    pub op_indices: Vec<usize>,
     pub text: String,
     pub x: f32,
     pub y: f32,
@@ -181,6 +183,12 @@ pub struct EditableTextBlock {
     pub pdf_y: f32,
     pub font_name: String,
     pub font_size: f32,
+    #[serde(default)]
+    pub font_family: String,
+    #[serde(default)]
+    pub is_bold: bool,
+    #[serde(default)]
+    pub is_italic: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

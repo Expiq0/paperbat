@@ -2293,6 +2293,7 @@ kbd,
   inset: 0;
   z-index: 4;
   overflow: hidden;
+  container-type: size;
   user-select: text;
   -webkit-user-select: text;
   cursor: text;
@@ -2301,19 +2302,20 @@ kbd,
 
 .pdf-text-span {
   position: absolute;
+  display: block;
   color: transparent;
   white-space: pre;
   cursor: text;
   user-select: text;
   -webkit-user-select: text;
-  display: flex;
-  align-items: center;
-  font-family: Helvetica, Arial, sans-serif;
+  transform-origin: 0% 0%;
+  line-height: 1.08;
+  font-variant-ligatures: none;
 }
 
 .pdf-text-span::selection,
 .pdf-text-layer ::selection {
-  background: rgba(59, 130, 246, 0.36);
+  background: rgba(59, 130, 246, 0.34);
   color: transparent;
 }
 
@@ -2935,7 +2937,8 @@ kbd,
 
 .edit-bbox-text {
   border: 1px dashed rgba(20, 115, 230, 0.72);
-  background: rgba(20, 115, 230, 0.04);
+  background: rgba(20, 115, 230, 0.035);
+  border-radius: 2px;
 }
 
 .edit-bbox-text:hover {

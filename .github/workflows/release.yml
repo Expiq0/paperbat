@@ -1,8 +1,15 @@
 name: Release
 
 on:
-  push:
-    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish (e.g. v1.1.4)"
+        required: false
+        type: string
+  # Re-enable automatic tag trigger once GitHub Actions billing is active:
+  # push:
+  #   tags: ["v*"]
 
 permissions:
   contents: write
@@ -90,13 +97,18 @@ jobs:
           path: release-assets
           merge-multiple: true
       - name: Extract notes from CHANGELOG.md
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
-          version="${GITHUB_REF_NAME#v}"
+          tag="${INPUT_TAG:-$GITHUB_REF_NAME}"
+          echo "RELEASE_TAG=$tag" >> "$GITHUB_ENV"
+          version="${tag#v}"
           awk -v v="## $version" '$0==v{on=1;next} /^## /{on=0} on' CHANGELOG.md > notes.md
           if [ ! -s notes.md ]; then
-            echo "Paperbat ${GITHUB_REF_NAME}" > notes.md
+            echo "Paperbat ${tag}" > notes.md
           fi
       - uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ env.RELEASE_TAG }}
           body_path: notes.md
           files: release-assets/*
