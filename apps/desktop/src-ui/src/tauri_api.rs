@@ -32,26 +32,33 @@ pub async fn tauri_invoke_unit<A: Serialize>(cmd: &str, args: &A) -> Result<(), 
 
 /// Subscribe to a Tauri event (e.g. `"open-file"`, `"tray-action"`, `"tauri://drag-drop"`).
 /// Leaks the closure for app lifetime so listeners stay active while Paperbat runs.
-pub fn listen_tauri_event<F>(event: &'static str, mut handler: F)
+pub fn listen_tauri_event<F>(event: &'static str, handler: F)
 where
     F: FnMut(serde_json::Value) + 'static,
 {
     wasm_bindgen_futures::spawn_local(async move {
-        let cb = Closure::<dyn FnMut(JsValue)>::new(move |ev: JsValue| {
-            if let Ok(val) = serde_wasm_bindgen::from_value::<serde_json::Value>(ev) {
-                let payload = val.get("payload").cloned().unwrap_or(val);
-                handler(payload);
-            }
-        });
-        let cb_id = transformCallback(&cb, false);
-        cb.forget();
-        let args = serde_json::json!({
-            "event": event,
-            "target": { "kind": "Any" },
-            "handler": cb_id,
-        });
-        let _ = tauri_invoke_unit("plugin:event|listen", &args).await;
+        listen_tauri_event_ready(event, handler).await;
     });
+}
+
+pub async fn listen_tauri_event_ready<F>(event: &'static str, mut handler: F)
+where
+    F: FnMut(serde_json::Value) + 'static,
+{
+    let cb = Closure::<dyn FnMut(JsValue)>::new(move |ev: JsValue| {
+        if let Ok(val) = serde_wasm_bindgen::from_value::<serde_json::Value>(ev) {
+            let payload = val.get("payload").cloned().unwrap_or(val);
+            handler(payload);
+        }
+    });
+    let cb_id = transformCallback(&cb, false);
+    cb.forget();
+    let args = serde_json::json!({
+        "event": event,
+        "target": { "kind": "Any" },
+        "handler": cb_id,
+    });
+    let _ = tauri_invoke_unit("plugin:event|listen", &args).await;
 }
 
 // ---------------------------------------------------------------------------

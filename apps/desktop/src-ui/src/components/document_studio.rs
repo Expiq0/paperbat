@@ -427,6 +427,7 @@ pub fn DocumentStudio(
     let hand_pan_origin = StoredValue::new(None::<(i32, i32, i32, i32)>);
     let last_wheel_flip_ms = StoredValue::new(0.0_f64);
 
+    let last_tab_id = StoredValue::new(initial_tab.id.clone());
     let last_file_path = StoredValue::new(initial_tab.meta.file_path.clone());
     let last_initial_tool = StoredValue::new((String::new(), None::<String>));
     let render_gen = StoredValue::new(0u64);
@@ -521,27 +522,43 @@ pub fn DocumentStudio(
         set_dirty_order.set(true);
     };
 
-    // Sync pages and reset caches whenever a new PDF path / snapshot arrives
     Effect::new(move |_| {
         let current = tab.get();
+        let tab_changed = current.id != last_tab_id.get_value();
         let path = current.meta.file_path.clone();
-        if path != last_file_path.get_value() {
+        if tab_changed || path != last_file_path.get_value() {
+            last_tab_id.set_value(current.id.clone());
             last_file_path.set_value(path);
             let new_pages = build_page_items(&current);
             let page_count = current.meta.page_count;
             set_pages.set(new_pages);
             set_dirty_order.set(false);
-            set_active_index.update(|cur| {
-                let max_idx = (page_count as usize).saturating_sub(1);
-                if *cur > max_idx {
-                    *cur = max_idx;
-                }
-            });
+            if tab_changed {
+                set_active_index.set(0);
+                set_rendered.set(None);
+                set_search_hits.set(Vec::new());
+                set_compare_report.set(None);
+                set_meta_title.set(current.meta.title.clone().unwrap_or_default());
+                set_meta_author.set(current.meta.author.clone().unwrap_or_default());
+                set_meta_subject.set(current.meta.subject.clone().unwrap_or_default());
+                set_meta_keywords.set(String::new());
+                set_pending_sig.set(None);
+                set_pending_insert_image.set(None);
+                set_organize_grid_open.set(false);
+            } else {
+                set_active_index.update(|cur| {
+                    let max_idx = (page_count as usize).saturating_sub(1);
+                    if *cur > max_idx {
+                        *cur = max_idx;
+                    }
+                });
+            }
             set_thumbnails.set(HashMap::new());
             set_extracted_text.set(None);
             set_summary.set(None);
             set_bookmarks.set(None);
             set_form_fields.set(None);
+            set_form_draft.set(HashMap::new());
             set_preflight.set(None);
             set_ink_strokes.set(Vec::new());
             set_editable_content.set(None);
@@ -609,14 +626,14 @@ pub fn DocumentStudio(
         wasm_bindgen_futures::spawn_local(async move {
             match tauri_api::render_page(&path, page_num, scale).await {
                 Ok(res) => {
-                    if render_gen.get_value() == my_gen {
-                        set_rendered.set(Some(res));
-                        set_loading_page.set(false);
+                    if render_gen.try_get_value() == Some(my_gen) {
+                        set_rendered.try_set(Some(res));
+                        set_loading_page.try_set(false);
                     }
                 }
                 Err(err) => {
-                    if render_gen.get_value() == my_gen {
-                        set_loading_page.set(false);
+                    if render_gen.try_get_value() == Some(my_gen) {
+                        set_loading_page.try_set(false);
                         on_status.run((StatusKind::Err, format!("Render failed: {err}")));
                     }
                 }
@@ -638,12 +655,12 @@ pub fn DocumentStudio(
         wasm_bindgen_futures::spawn_local(async move {
             match tauri_api::inspect_page_elements(&path, page_num).await {
                 Ok(res) => {
-                    if inspect_gen.get_value() != my_gen {
+                    if inspect_gen.try_get_value() != Some(my_gen) {
                         return;
                     }
                     let txt_n = res.text_blocks.len();
                     let img_n = res.image_blocks.len();
-                    set_editable_content.set(Some(res));
+                    set_editable_content.try_set(Some(res));
                     if mode == QuickMode::EditContent {
                         if txt_n == 0 && img_n == 0 {
                             on_status.run((
@@ -662,7 +679,8 @@ pub fn DocumentStudio(
                     }
                 }
                 Err(err) => {
-                    if inspect_gen.get_value() == my_gen && mode == QuickMode::EditContent {
+                    if inspect_gen.try_get_value() == Some(my_gen) && mode == QuickMode::EditContent
+                    {
                         on_status.run((
                             StatusKind::Err,
                             format!("Could not inspect page content: {err}"),
@@ -687,17 +705,20 @@ pub fn DocumentStudio(
 
         wasm_bindgen_futures::spawn_local(async move {
             for p in 1..=cap {
-                if thumb_gen.get_value() != my_gen {
+                if thumb_gen.try_get_value() != Some(my_gen) {
                     return;
                 }
-                if thumbnails.with_untracked(|m| m.contains_key(&p)) {
+                if thumbnails
+                    .try_with_untracked(|m| m.contains_key(&p))
+                    .unwrap_or(true)
+                {
                     continue;
                 }
                 if let Ok(t) = tauri_api::render_page(&path, p, 0.34).await {
-                    if thumb_gen.get_value() != my_gen {
+                    if thumb_gen.try_get_value() != Some(my_gen) {
                         return;
                     }
-                    set_thumbnails.update(|m| {
+                    set_thumbnails.try_update(|m| {
                         m.insert(p, t.data_url);
                     });
                 }
@@ -713,7 +734,9 @@ pub fn DocumentStudio(
             Some(RightDrawerTab::Bookmarks) if bookmarks.with_untracked(Option::is_none) => {
                 wasm_bindgen_futures::spawn_local(async move {
                     match tauri_api::list_bookmarks(&path).await {
-                        Ok(list) => set_bookmarks.set(Some(list)),
+                        Ok(list) => {
+                            set_bookmarks.try_set(Some(list));
+                        }
                         Err(err) => on_status.run((StatusKind::Err, err)),
                     }
                 });
@@ -726,8 +749,8 @@ pub fn DocumentStudio(
                             for f in &fields {
                                 init.insert(f.name.clone(), f.value.clone());
                             }
-                            set_form_draft.set(init);
-                            set_form_fields.set(Some(fields));
+                            set_form_draft.try_set(init);
+                            set_form_fields.try_set(Some(fields));
                         }
                         Err(err) => on_status.run((StatusKind::Err, err)),
                     }
@@ -736,7 +759,9 @@ pub fn DocumentStudio(
             Some(RightDrawerTab::Preflight) if preflight.with_untracked(Option::is_none) => {
                 wasm_bindgen_futures::spawn_local(async move {
                     match tauri_api::preflight_audit(&path).await {
-                        Ok(rep) => set_preflight.set(Some(rep)),
+                        Ok(rep) => {
+                            set_preflight.try_set(Some(rep));
+                        }
                         Err(err) => on_status.run((StatusKind::Err, err)),
                     }
                 });
@@ -744,7 +769,9 @@ pub fn DocumentStudio(
             Some(RightDrawerTab::Summary) if summary.with_untracked(Option::is_none) => {
                 wasm_bindgen_futures::spawn_local(async move {
                     match tauri_api::summarize_pdf(&path, 5).await {
-                        Ok(sum) => set_summary.set(Some(sum)),
+                        Ok(sum) => {
+                            set_summary.try_set(Some(sum));
+                        }
                         Err(err) => on_status.run((StatusKind::Err, err)),
                     }
                 });
@@ -1060,7 +1087,7 @@ pub fn DocumentStudio(
                 win.clear_timeout_with_handle(old_id);
             }
             let cb = wasm_bindgen::closure::Closure::once_into_js(move || {
-                set_zoom.set(clamped);
+                set_zoom.try_set(clamped);
             });
             if let Ok(id) = win.set_timeout_with_callback_and_timeout_and_arguments_0(
                 cb.as_ref().unchecked_ref(),
@@ -1291,23 +1318,25 @@ pub fn DocumentStudio(
                     let count = hits.len();
                     if let Some(first) = hits.first() {
                         let first_page = first.page_number;
-                        let found_idx = pages.with_untracked(|list| {
-                            list.iter().position(|p| p.source_page == first_page)
-                        });
+                        let found_idx = pages
+                            .try_with_untracked(|list| {
+                                list.iter().position(|p| p.source_page == first_page)
+                            })
+                            .flatten();
                         if let Some(idx) = found_idx {
-                            set_active_index.set(idx);
+                            set_active_index.try_set(idx);
                         }
                         on_status
                             .run((StatusKind::Ok, format!("Found matches on {count} page(s).")));
                     } else {
                         on_status.run((StatusKind::Idle, format!("No matches for \"{query}\".")));
                     }
-                    set_search_hits.set(hits);
-                    set_right_tab.set(Some(RightDrawerTab::Search));
+                    set_search_hits.try_set(hits);
+                    set_right_tab.try_set(Some(RightDrawerTab::Search));
                 }
                 Err(err) => on_status.run((StatusKind::Err, err)),
             }
-            set_busy.set(false);
+            set_busy.try_set(false);
         });
     };
 
@@ -1318,13 +1347,13 @@ pub fn DocumentStudio(
             match tauri_api::extract_text(&path, None).await {
                 Ok(text) => {
                     let len = text.len();
-                    set_extracted_text.set(Some(text));
-                    set_right_tab.set(Some(RightDrawerTab::Text));
+                    set_extracted_text.try_set(Some(text));
+                    set_right_tab.try_set(Some(RightDrawerTab::Text));
                     on_status.run((StatusKind::Ok, format!("Extracted {len} characters.")));
                 }
                 Err(err) => on_status.run((StatusKind::Err, err)),
             }
-            set_busy.set(false);
+            set_busy.try_set(false);
         });
     };
 
@@ -1335,19 +1364,19 @@ pub fn DocumentStudio(
             let Some(other) = tauri_api::pick_open_pdf().await else {
                 return;
             };
-            set_busy.set(true);
+            set_busy.try_set(true);
             match tauri_api::compare_pdfs(&path, &other, page).await {
                 Ok(rep) => {
                     let msg = format!(
                         "Compared page {}: {:.2}% visual change.",
                         rep.page_number, rep.diff_pixel_percent
                     );
-                    set_compare_report.set(Some(rep));
+                    set_compare_report.try_set(Some(rep));
                     on_status.run((StatusKind::Ok, msg));
                 }
                 Err(err) => on_status.run((StatusKind::Err, err)),
             }
-            set_busy.set(false);
+            set_busy.try_set(false);
         });
     };
 
@@ -1357,7 +1386,7 @@ pub fn DocumentStudio(
         let fmt = export_format.get_untracked();
         let stem = strip_pdf_ext(&file_name);
         wasm_bindgen_futures::spawn_local(async move {
-            set_busy.set(true);
+            set_busy.try_set(true);
             let result: Result<Option<String>, String> = match fmt.as_str() {
                 "docx" => {
                     if let Some(out) = tauri_api::pick_save_with_ext(
@@ -1423,7 +1452,7 @@ pub fn DocumentStudio(
                 Ok(None) => {}
                 Err(err) => on_status.run((StatusKind::Err, err)),
             }
-            set_busy.set(false);
+            set_busy.try_set(false);
         });
     };
 
@@ -1434,7 +1463,7 @@ pub fn DocumentStudio(
             let Some(dir) = tauri_api::pick_output_dir().await else {
                 return;
             };
-            set_busy.set(true);
+            set_busy.try_set(true);
             match tauri_api::burst_pdf(&path, chunk, &dir).await {
                 Ok(files) => on_status.run((
                     StatusKind::Ok,
@@ -1445,7 +1474,7 @@ pub fn DocumentStudio(
                 )),
                 Err(err) => on_status.run((StatusKind::Err, err)),
             }
-            set_busy.set(false);
+            set_busy.try_set(false);
         });
     };
 
@@ -1467,13 +1496,13 @@ pub fn DocumentStudio(
                     Ok(_) => {
                         on_apply_edit
                             .run((out, format!("Applied page organization ({total} pages)")));
-                        set_organize_grid_open.set(false);
+                        set_organize_grid_open.try_set(false);
                     }
                     Err(err) => on_status.run((StatusKind::Err, err)),
                 },
                 Err(err) => on_status.run((StatusKind::Err, err)),
             }
-            set_busy.set(false);
+            set_busy.try_set(false);
         });
     };
 
@@ -1493,7 +1522,7 @@ pub fn DocumentStudio(
                 }
                 Err(err) => on_status.run((StatusKind::Err, err)),
             }
-            set_busy.set(false);
+            set_busy.try_set(false);
         });
     };
 
@@ -1513,7 +1542,7 @@ pub fn DocumentStudio(
             else {
                 return;
             };
-            set_busy.set(true);
+            set_busy.try_set(true);
             match tauri_api::split_pdf(&path, &spec, &out).await {
                 Ok(count) => on_status.run((
                     StatusKind::Ok,
@@ -1521,7 +1550,7 @@ pub fn DocumentStudio(
                 )),
                 Err(err) => on_status.run((StatusKind::Err, err)),
             }
-            set_busy.set(false);
+            set_busy.try_set(false);
         });
     };
 
@@ -1532,7 +1561,7 @@ pub fn DocumentStudio(
             if picked.is_empty() {
                 return;
             }
-            set_busy.set(true);
+            set_busy.try_set(true);
             let mut inputs = vec![path];
             inputs.extend(picked);
             let total = inputs.len();
@@ -1543,7 +1572,7 @@ pub fn DocumentStudio(
                 },
                 Err(err) => on_status.run((StatusKind::Err, err)),
             }
-            set_busy.set(false);
+            set_busy.try_set(false);
         });
     };
 
@@ -1555,14 +1584,14 @@ pub fn DocumentStudio(
             let Some(out) = tauri_api::pick_save_pdf(&format!("split-{file_name}")).await else {
                 return;
             };
-            set_busy.set(true);
+            set_busy.try_set(true);
             match tauri_api::split_pdf(&path, &spec, &out).await {
                 Ok(count) => {
                     on_status.run((StatusKind::Ok, format!("Extracted {count} pages -> {out}")))
                 }
                 Err(err) => on_status.run((StatusKind::Err, err)),
             }
-            set_busy.set(false);
+            set_busy.try_set(false);
         });
     };
 
@@ -1575,7 +1604,7 @@ pub fn DocumentStudio(
             else {
                 return;
             };
-            set_busy.set(true);
+            set_busy.try_set(true);
             match tauri_api::compress_pdf(&path, &preset, &out).await {
                 Ok(r) => on_status.run((
                     StatusKind::Ok,
@@ -1589,7 +1618,7 @@ pub fn DocumentStudio(
                 )),
                 Err(err) => on_status.run((StatusKind::Err, err)),
             }
-            set_busy.set(false);
+            set_busy.try_set(false);
         });
     };
 
@@ -1598,14 +1627,14 @@ pub fn DocumentStudio(
             let Some(img_path) = tauri_api::pick_single_image().await else {
                 return;
             };
-            set_pending_insert_image.set(Some(img_path));
-            set_overlay_rect.set(NormalizedRect {
+            set_pending_insert_image.try_set(Some(img_path));
+            set_overlay_rect.try_set(NormalizedRect {
                 x: 0.25,
                 y: 0.25,
                 width: 0.35,
                 height: 0.25,
             });
-            set_quick_mode.set(QuickMode::InsertImage);
+            set_quick_mode.try_set(QuickMode::InsertImage);
         });
     };
 
@@ -1618,7 +1647,7 @@ pub fn DocumentStudio(
             let Some(out) = tauri_api::pick_save_pdf("images-combined.pdf").await else {
                 return;
             };
-            set_busy.set(true);
+            set_busy.try_set(true);
             match tauri_api::images_to_pdf(&imgs, &out).await {
                 Ok(count) => {
                     on_status.run((StatusKind::Ok, format!("Created {count}-page PDF -> {out}")));
@@ -1626,7 +1655,7 @@ pub fn DocumentStudio(
                 }
                 Err(err) => on_status.run((StatusKind::Err, err)),
             }
-            set_busy.set(false);
+            set_busy.try_set(false);
         });
     };
 
@@ -1642,7 +1671,7 @@ pub fn DocumentStudio(
                 },
                 Err(err) => on_status.run((StatusKind::Err, err)),
             }
-            set_busy.set(false);
+            set_busy.try_set(false);
         });
     };
 
@@ -1696,7 +1725,7 @@ pub fn DocumentStudio(
                 },
                 Err(err) => on_status.run((StatusKind::Err, err)),
             }
-            set_busy.set(false);
+            set_busy.try_set(false);
         });
     };
 
@@ -1719,7 +1748,7 @@ pub fn DocumentStudio(
                 }
                 Err(err) => on_status.run((StatusKind::Err, err)),
             }
-            set_busy.set(false);
+            set_busy.try_set(false);
         });
     };
 
@@ -1733,8 +1762,8 @@ pub fn DocumentStudio(
             let Some(img_path) = tauri_api::pick_single_image().await else {
                 return;
             };
-            set_selected_image_block.set(None);
-            set_busy.set(true);
+            set_selected_image_block.try_set(None);
+            set_busy.try_set(true);
             match tauri_api::create_temp_output("replace-img").await {
                 Ok(out) => match tauri_api::replace_pdf_image(
                     &path,
@@ -1753,7 +1782,7 @@ pub fn DocumentStudio(
                 },
                 Err(err) => on_status.run((StatusKind::Err, err)),
             }
-            set_busy.set(false);
+            set_busy.try_set(false);
         });
     };
 
@@ -1778,7 +1807,7 @@ pub fn DocumentStudio(
                 }
                 Err(err) => on_status.run((StatusKind::Err, err)),
             }
-            set_busy.set(false);
+            set_busy.try_set(false);
         });
     };
 
@@ -1872,17 +1901,17 @@ pub fn DocumentStudio(
                     match res {
                         Ok(()) => {
                             on_apply_edit.run((out, format!("Applied {}", mode.label())));
-                            set_pending_sig.set(None);
-                            set_pending_insert_image.set(None);
-                            set_ink_strokes.set(Vec::new());
-                            set_quick_mode.set(QuickMode::Select);
+                            set_pending_sig.try_set(None);
+                            set_pending_insert_image.try_set(None);
+                            set_ink_strokes.try_set(Vec::new());
+                            set_quick_mode.try_set(QuickMode::Select);
                         }
                         Err(err) => on_status.run((StatusKind::Err, err)),
                     }
                 }
                 Err(err) => on_status.run((StatusKind::Err, err)),
             }
-            set_busy.set(false);
+            set_busy.try_set(false);
         });
     };
 
@@ -1897,7 +1926,7 @@ pub fn DocumentStudio(
                 },
                 Err(err) => on_status.run((StatusKind::Err, err)),
             }
-            set_busy.set(false);
+            set_busy.try_set(false);
         });
     };
 
@@ -1925,7 +1954,7 @@ pub fn DocumentStudio(
                 },
                 Err(err) => on_status.run((StatusKind::Err, err)),
             }
-            set_busy.set(false);
+            set_busy.try_set(false);
         });
     };
 
@@ -1954,7 +1983,7 @@ pub fn DocumentStudio(
                 },
                 Err(err) => on_status.run((StatusKind::Err, err)),
             }
-            set_busy.set(false);
+            set_busy.try_set(false);
         });
     };
 
@@ -1975,7 +2004,7 @@ pub fn DocumentStudio(
                 }
                 Err(err) => on_status.run((StatusKind::Err, err)),
             }
-            set_busy.set(false);
+            set_busy.try_set(false);
         });
     };
 
@@ -1996,7 +2025,7 @@ pub fn DocumentStudio(
             let Some(out) = tauri_api::pick_save_pdf(&default_name).await else {
                 return;
             };
-            set_busy.set(true);
+            set_busy.try_set(true);
             if is_protect {
                 match tauri_api::protect_pdf(&path, &pw, &out).await {
                     Ok(()) => {
@@ -2004,7 +2033,7 @@ pub fn DocumentStudio(
                             StatusKind::Ok,
                             format!("Encrypted with PDF 2.0 AES-256 -> {out}"),
                         ));
-                        set_password_input.set(String::new());
+                        set_password_input.try_set(String::new());
                     }
                     Err(err) => on_status.run((StatusKind::Err, err)),
                 }
@@ -2012,12 +2041,12 @@ pub fn DocumentStudio(
                 match tauri_api::unlock_pdf(&path, &pw, &out).await {
                     Ok(()) => {
                         on_apply_edit.run((out.clone(), format!("Removed password -> {out}")));
-                        set_password_input.set(String::new());
+                        set_password_input.try_set(String::new());
                     }
                     Err(err) => on_status.run((StatusKind::Err, err)),
                 }
             }
-            set_busy.set(false);
+            set_busy.try_set(false);
         });
     };
 
@@ -3947,7 +3976,7 @@ pub fn DocumentStudio(
                                                     }
                                                     Err(err) => on_status.run((StatusKind::Err, err)),
                                                 }
-                                                set_busy.set(false);
+                                                set_busy.try_set(false);
                                             });
                                         }
                                     >

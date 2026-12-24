@@ -19,7 +19,7 @@ use serde::Serialize;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tauri::{
     Emitter, Manager, WindowEvent,
     menu::{Menu, MenuItem, PredefinedMenuItem},
@@ -27,18 +27,69 @@ use tauri::{
 };
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
+static FRONTEND_READY: AtomicBool = AtomicBool::new(false);
 
 struct StartupFiles(Mutex<Vec<String>>);
 
-fn extract_pdf_args(args: &[String]) -> Vec<String> {
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn extract_pdf_args(args: &[String], base_dir: Option<&std::path::Path>) -> Vec<String> {
+    let cwd = base_dir
+        .map(std::path::Path::to_path_buf)
+        .or_else(|| std::env::current_dir().ok());
+
     args.iter()
         .skip(1)
-        .filter(|a| {
-            let lo = a.to_lowercase();
-            !a.starts_with('-') && (lo.ends_with(".pdf") || lo.ends_with(".docx"))
+        .filter_map(|raw| {
+            let trimmed = raw.trim().trim_matches('"');
+            if trimmed.is_empty() || trimmed.starts_with('-') {
+                return None;
+            }
+            let normalized = if let Some(rest) = trimmed.strip_prefix("file:///") {
+                percent_decode(rest).replace('/', std::path::MAIN_SEPARATOR_STR)
+            } else {
+                trimmed.to_string()
+            };
+            let lo = normalized.to_ascii_lowercase();
+            if !(lo.ends_with(".pdf") || lo.ends_with(".docx")) {
+                return None;
+            }
+            let path = PathBuf::from(&normalized);
+            let resolved = if path.is_relative() {
+                cwd.as_ref().map(|d| d.join(&path)).unwrap_or(path)
+            } else {
+                path
+            };
+            resolved
+                .exists()
+                .then(|| resolved.to_string_lossy().into_owned())
         })
-        .filter(|a| std::path::Path::new(a).exists())
-        .cloned()
         .collect()
 }
 
@@ -52,6 +103,7 @@ fn show_main_window(app: &tauri::AppHandle) {
 
 #[tauri::command]
 fn cmd_get_startup_files(state: tauri::State<'_, StartupFiles>) -> Vec<String> {
+    FRONTEND_READY.store(true, Ordering::SeqCst);
     state
         .0
         .lock()
@@ -907,14 +959,19 @@ async fn cmd_create_sample_pdf() -> Result<String, String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let initial_args: Vec<String> = std::env::args().collect();
-    let initial_pdfs = extract_pdf_args(&initial_args);
+    let initial_pdfs = extract_pdf_args(&initial_args, None);
 
     tauri::Builder::default()
         .manage(StartupFiles(Mutex::new(initial_pdfs)))
-        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+        .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
             show_main_window(app);
-            for pdf in extract_pdf_args(&argv) {
-                let _ = app.emit("open-pdf-file", pdf);
+            let files = extract_pdf_args(&argv, Some(std::path::Path::new(&cwd)));
+            if FRONTEND_READY.load(Ordering::SeqCst) {
+                for pdf in files {
+                    let _ = app.emit("open-file", pdf);
+                }
+            } else if let Ok(mut guard) = app.state::<StartupFiles>().0.lock() {
+                guard.extend(files);
             }
         }))
         .plugin(tauri_plugin_dialog::init())

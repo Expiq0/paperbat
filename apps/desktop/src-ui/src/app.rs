@@ -16,6 +16,23 @@ use wasm_bindgen::prelude::*;
 const RECENT_STORAGE_KEY: &str = "paperbat.recent.v1";
 const THEME_STORAGE_KEY: &str = "paperbat.theme.v1";
 const LANG_STORAGE_KEY: &str = "paperbat.lang.v1";
+fn normalize_path_key(path: &str) -> String {
+    let p = path.trim().replace('/', "\\");
+    if cfg!(windows) || (p.len() >= 2 && p.as_bytes()[1] == b':') {
+        p.to_ascii_lowercase()
+    } else {
+        p
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ActiveView {
+    Home,
+    AllTools,
+    Spaces,
+    Doc,
+}
+
 const SESSION_STORAGE_KEY: &str = "paperbat.session.v1";
 
 fn load_recents() -> Vec<RecentFileEntry> {
@@ -240,9 +257,13 @@ pub fn App() -> impl IntoView {
 
     // Open a PDF path in a new or existing tab
     let open_path_with_tool = move |path: String, initial_tool: Option<String>| {
+        let target_key = normalize_path_key(&path);
         let existing_id = tabs.with_untracked(|list| {
             list.iter()
-                .find(|t| t.original_path == path || t.meta.file_path == path)
+                .find(|t| {
+                    normalize_path_key(&t.original_path) == target_key
+                        || normalize_path_key(&t.meta.file_path) == target_key
+                })
                 .map(|t| t.id.clone())
         });
         if let Some(id) = existing_id {
@@ -624,19 +645,19 @@ pub fn App() -> impl IntoView {
         }
     };
 
-    // Startup files + Tauri events (file association, System Tray, OS drag-and-drop)
     Effect::new(move |_| {
         wasm_bindgen_futures::spawn_local(async move {
+            tauri_api::listen_tauri_event_ready("open-file", move |payload| {
+                if let Some(path) = payload.as_str() {
+                    open_path_with_tool(path.to_string(), None);
+                }
+            })
+            .await;
+
             if let Ok(files) = tauri_api::get_startup_files().await {
                 for f in files {
                     open_path_with_tool(f, None);
                 }
-            }
-        });
-
-        listen_tauri_event("open-file", move |payload| {
-            if let Some(path) = payload.as_str() {
-                open_path_with_tool(path.to_string(), None);
             }
         });
 
@@ -766,6 +787,20 @@ pub fn App() -> impl IntoView {
     let active_tab_signal: Signal<Option<OpenTab>> = Signal::derive(move || {
         let id = active_tab_id.get();
         tabs.get().into_iter().find(|t| t.id == id)
+    });
+
+    let last_doc_tab = StoredValue::new(None::<OpenTab>);
+    let active_view = Memo::new(move |_| match active_tab_id.get().as_str() {
+        "home" => ActiveView::Home,
+        "all_tools" => ActiveView::AllTools,
+        "spaces" => ActiveView::Spaces,
+        id => {
+            if tabs.with(|list| list.iter().any(|t| t.id == id)) {
+                ActiveView::Doc
+            } else {
+                ActiveView::Home
+            }
+        }
     });
 
     let active_doc_name: Signal<Option<String>> = Signal::derive(move || {
@@ -1028,44 +1063,53 @@ pub fn App() -> impl IntoView {
 
             // Main Active View (direct flex child matching styles.css)
             <div style="flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden">
-                {move || {
-                    let view_id = active_tab_id.get();
-                    if view_id == "home" {
-                        view! {
-                            <HomeView
-                                lang=lang
-                                recent_files=recent_files
-                                on_open_file=open_file_dialog
-                                on_open_path=open_path_cb
-                                on_open_spaces=Callback::new(move |_| set_active_tab_id.set("spaces".to_string()))
-                                on_open_all_tools=Callback::new(move |_| set_active_tab_id.set("all_tools".to_string()))
-                                on_toggle_star=toggle_star_cb
-                                on_combine_files=combine_files_cb
-                                on_images_to_pdf=images_to_pdf_cb
-                                on_create_sample=create_sample_cb
-                                on_create_template=create_template_cb
-                                on_quick_action=quick_action_cb
-                            />
-                        }.into_any()
-                    } else if view_id == "all_tools" {
-                        view! {
-                            <AllToolsView
-                                lang=lang
-                                active_doc_name=active_doc_name
-                                on_select_tool=select_tool_from_dir
-                                on_back=Callback::new(move |_| set_active_tab_id.set("home".to_string()))
-                            />
-                        }.into_any()
-                    } else if view_id == "spaces" {
-                        view! {
-                            <PdfSpacesView
-                                on_open_pdf=open_path_cb
-                                on_status=set_status_msg
-                            />
-                        }.into_any()
-                    } else if let Some(current_tab) = active_tab_signal.get() {
+                {move || match active_view.get() {
+                    ActiveView::Home => view! {
+                        <HomeView
+                            lang=lang
+                            recent_files=recent_files
+                            on_open_file=open_file_dialog
+                            on_open_path=open_path_cb
+                            on_open_spaces=Callback::new(move |_| set_active_tab_id.set("spaces".to_string()))
+                            on_open_all_tools=Callback::new(move |_| set_active_tab_id.set("all_tools".to_string()))
+                            on_toggle_star=toggle_star_cb
+                            on_combine_files=combine_files_cb
+                            on_images_to_pdf=images_to_pdf_cb
+                            on_create_sample=create_sample_cb
+                            on_create_template=create_template_cb
+                            on_quick_action=quick_action_cb
+                        />
+                    }.into_any(),
+                    ActiveView::AllTools => view! {
+                        <AllToolsView
+                            lang=lang
+                            active_doc_name=active_doc_name
+                            on_select_tool=select_tool_from_dir
+                            on_back=Callback::new(move |_| set_active_tab_id.set("home".to_string()))
+                        />
+                    }.into_any(),
+                    ActiveView::Spaces => view! {
+                        <PdfSpacesView
+                            on_open_pdf=open_path_cb
+                            on_status=set_status_msg
+                        />
+                    }.into_any(),
+                    ActiveView::Doc => {
+                        let initial = active_tab_signal
+                            .get_untracked()
+                            .or_else(|| last_doc_tab.get_value())
+                            .or_else(|| tabs.with_untracked(|l| l.last().cloned()));
+                        let Some(seed) = initial else {
+                            return view! { <div /> }.into_any();
+                        };
+                        last_doc_tab.set_value(Some(seed.clone()));
                         let tab_sig = Signal::derive(move || {
-                            active_tab_signal.get().unwrap_or_else(|| current_tab.clone())
+                            if let Some(t) = active_tab_signal.get() {
+                                last_doc_tab.set_value(Some(t.clone()));
+                                t
+                            } else {
+                                last_doc_tab.get_value().unwrap_or_else(|| seed.clone())
+                            }
                         });
                         view! {
                             <DocumentStudio
@@ -1077,23 +1121,6 @@ pub fn App() -> impl IntoView {
                                 on_save_as=save_as_cb
                                 on_open_path=open_path_cb
                                 on_status=set_status_msg
-                            />
-                        }.into_any()
-                    } else {
-                        view! {
-                            <HomeView
-                                lang=lang
-                                recent_files=recent_files
-                                on_open_file=open_file_dialog
-                                on_open_path=open_path_cb
-                                on_open_spaces=Callback::new(move |_| set_active_tab_id.set("spaces".to_string()))
-                                on_open_all_tools=Callback::new(move |_| set_active_tab_id.set("all_tools".to_string()))
-                                on_toggle_star=toggle_star_cb
-                                on_combine_files=combine_files_cb
-                                on_images_to_pdf=images_to_pdf_cb
-                                on_create_sample=create_sample_cb
-                                on_create_template=create_template_cb
-                                on_quick_action=quick_action_cb
                             />
                         }.into_any()
                     }
