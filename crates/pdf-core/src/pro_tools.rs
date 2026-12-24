@@ -1,3 +1,5 @@
+use crate::edit_in_place::{mat_point, norm_rect_to_pdf, page_rotation};
+use crate::page::{begin_overlay, displayed_size, displayed_to_user, winansi};
 use crate::{PdfError, Result, RgbColor, extract_text, render_page_png};
 use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
 use lopdf::{
@@ -102,22 +104,10 @@ fn ensure_font(doc: &mut Document, page_id: ObjectId, bold: bool) -> Result<Stri
     let font_id = doc.add_object(dictionary! {
         "Type" => "Font",
         "Subtype" => "Type1",
-        "BaseFont" => base,
+        "BaseFont" => base, "Encoding" => "WinAnsiEncoding",
     });
 
-    let res_obj = {
-        let page_dict = doc.get_object(page_id)?.as_dict()?;
-        match page_dict.get(b"Resources").ok() {
-            Some(Object::Reference(r)) => doc
-                .get_object(*r)
-                .ok()
-                .and_then(|o| o.as_dict().ok())
-                .cloned(),
-            Some(Object::Dictionary(d)) => Some(d.clone()),
-            _ => None,
-        }
-    };
-    let mut resources = res_obj.unwrap_or_default();
+    let mut resources = crate::edit_in_place::page_resources(doc, page_id);
     let mut fonts = match resources.get(b"Font").ok() {
         Some(Object::Reference(r)) => doc
             .get_object(*r)
@@ -189,18 +179,19 @@ pub fn add_sticky_note(
         });
     };
 
-    let mb = page_box(&doc, page_id);
-    let page_w = (mb[2] - mb[0]).abs();
-    let page_h = (mb[3] - mb[1]).abs();
-    let x_pt = mb[0] + x_norm.clamp(0.02, 0.95) * page_w;
-    let y_pt = mb[1] + (page_h - y_norm.clamp(0.02, 0.95) * page_h - 18.0).max(8.0);
+    let (page_w, page_h) = displayed_size(&doc, page_id);
+    let x_pt = x_norm.clamp(0.02, 0.95) * page_w;
+    let y_pt = (page_h - y_norm.clamp(0.02, 0.95) * page_h - 18.0).max(8.0);
 
+    let to_user = displayed_to_user(&doc, page_id);
+    let (ax, ay) = mat_point(to_user, x_pt, y_pt);
+    let (bx, by) = mat_point(to_user, x_pt + 18.0, y_pt + 18.0);
     let annot_id = doc.add_object(dictionary! {
         "Type" => "Annot",
         "Subtype" => "Text",
-        "Rect" => vec![x_pt.into(), y_pt.into(), (x_pt + 18.0).into(), (y_pt + 18.0).into()],
-        "Contents" => Object::string_literal(comment),
-        "T" => Object::string_literal(if author.trim().is_empty() { "Paperbat" } else { author }),
+        "Rect" => vec![ax.min(bx).into(), ay.min(by).into(), ax.max(bx).into(), ay.max(by).into()],
+        "Contents" => lopdf::text_string(comment),
+        "T" => lopdf::text_string(if author.trim().is_empty() { "Paperbat" } else { author }),
         "Name" => "Comment",
         "C" => vec![1.0.into(), 0.82.into(), 0.12.into()],
     });
@@ -227,8 +218,7 @@ pub fn add_sticky_note(
 
     // Also render a clean visible amber sticky-note icon badge so every viewer displays it
     let font = ensure_font(&mut doc, page_id, true)?;
-    let mut content = doc.get_and_decode_page_content(page_id)?;
-    content.operations.push(Operation::new("q", vec![]));
+    let mut content = begin_overlay(&doc, page_id)?;
     content.operations.push(Operation::new(
         "rg",
         vec![0.98.into(), 0.78.into(), 0.14.into()],
@@ -265,7 +255,7 @@ pub fn add_sticky_note(
     ));
     content
         .operations
-        .push(Operation::new("Tj", vec![Object::string_literal("!")]));
+        .push(Operation::new("Tj", vec![winansi("!")]));
     content.operations.push(Operation::new("ET", vec![]));
     content.operations.push(Operation::new("Q", vec![]));
 
@@ -296,14 +286,11 @@ pub fn add_freehand_ink(
         });
     };
 
-    let mb = page_box(&doc, page_id);
-    let page_w = (mb[2] - mb[0]).abs();
-    let page_h = (mb[3] - mb[1]).abs();
+    let (page_w, page_h) = displayed_size(&doc, page_id);
     let c = color.clamp();
     let width = stroke_width.clamp(0.5, 16.0);
 
-    let mut content = doc.get_and_decode_page_content(page_id)?;
-    content.operations.push(Operation::new("q", vec![]));
+    let mut content = begin_overlay(&doc, page_id)?;
     content.operations.push(Operation::new(
         "RG",
         vec![c.r.into(), c.g.into(), c.b.into()],
@@ -319,14 +306,14 @@ pub fn add_freehand_ink(
             continue;
         }
         let first = stroke[0];
-        let fx = mb[0] + first.x.clamp(0.0, 1.0) * page_w;
-        let fy = mb[1] + (1.0 - first.y.clamp(0.0, 1.0)) * page_h;
+        let fx = first.x.clamp(0.0, 1.0) * page_w;
+        let fy = (1.0 - first.y.clamp(0.0, 1.0)) * page_h;
         content
             .operations
             .push(Operation::new("m", vec![fx.into(), fy.into()]));
         for pt in &stroke[1..] {
-            let px = mb[0] + pt.x.clamp(0.0, 1.0) * page_w;
-            let py = mb[1] + (1.0 - pt.y.clamp(0.0, 1.0)) * page_h;
+            let px = pt.x.clamp(0.0, 1.0) * page_w;
+            let py = (1.0 - pt.y.clamp(0.0, 1.0)) * page_h;
             content
                 .operations
                 .push(Operation::new("l", vec![px.into(), py.into()]));
@@ -359,12 +346,15 @@ pub fn crop_pages(
             continue;
         }
         let mb = page_box(&doc, page_id);
-        let w = (mb[2] - mb[0]).abs();
-        let h = (mb[3] - mb[1]).abs();
-        let x0 = mb[0] + w * margins.left.clamp(0.0, 0.4);
-        let y0 = mb[1] + h * margins.bottom.clamp(0.0, 0.4);
-        let x1 = mb[2] - w * margins.right.clamp(0.0, 0.4);
-        let y1 = mb[3] - h * margins.top.clamp(0.0, 0.4);
+        let (left, top) = (margins.left.clamp(0.0, 0.4), margins.top.clamp(0.0, 0.4));
+        let [x0, y0, x1, y1] = norm_rect_to_pdf(
+            left,
+            top,
+            1.0 - left - margins.right.clamp(0.0, 0.4),
+            1.0 - top - margins.bottom.clamp(0.0, 0.4),
+            mb,
+            page_rotation(&doc, page_id),
+        );
         if x1 <= x0 + 20.0 || y1 <= y0 + 20.0 {
             return Err(PdfError::InvalidInput("Crop margins are too large".into()));
         }
@@ -394,12 +384,9 @@ pub fn add_header_footer_bates(
 
     for (idx, (page_num, page_id)) in page_list.into_iter().enumerate() {
         let font = ensure_font(&mut doc, page_id, false)?;
-        let mb = page_box(&doc, page_id);
-        let w = (mb[2] - mb[0]).abs();
-        let h = (mb[3] - mb[1]).abs();
+        let (w, h) = displayed_size(&doc, page_id);
 
-        let mut content = doc.get_and_decode_page_content(page_id)?;
-        content.operations.push(Operation::new("q", vec![]));
+        let mut content = begin_overlay(&doc, page_id)?;
 
         let mut draw_line = |text: String, x: f32, y: f32| {
             content.operations.push(Operation::new("BT", vec![]));
@@ -416,26 +403,26 @@ pub fn add_header_footer_bates(
                 .push(Operation::new("Td", vec![x.into(), y.into()]));
             content
                 .operations
-                .push(Operation::new("Tj", vec![Object::string_literal(text)]));
+                .push(Operation::new("Tj", vec![winansi(text)]));
             content.operations.push(Operation::new("ET", vec![]));
         };
 
         if let Some(ref hdr) = cfg.header_text
             && !hdr.trim().is_empty()
         {
-            draw_line(hdr.trim().to_string(), mb[0] + 36.0, mb[1] + h - 26.0);
+            draw_line(hdr.trim().to_string(), 36.0, h - 26.0);
         }
 
         if let Some(ref ftr) = cfg.footer_text
             && !ftr.trim().is_empty()
         {
-            draw_line(ftr.trim().to_string(), mb[0] + 36.0, mb[1] + 18.0);
+            draw_line(ftr.trim().to_string(), 36.0, 18.0);
         }
 
         if cfg.include_page_numbers {
             let label = format!("Page {page_num} of {total}");
             let est_w = label.len() as f32 * size * 0.52;
-            draw_line(label, mb[0] + (w - est_w) * 0.5, mb[1] + 18.0);
+            draw_line(label, (w - est_w) * 0.5, 18.0);
         }
 
         if let Some(ref prefix) = cfg.bates_prefix
@@ -443,7 +430,7 @@ pub fn add_header_footer_bates(
         {
             let bates = format!("{}{:06}", prefix.trim(), cfg.bates_start + idx as u32);
             let est_w = bates.len() as f32 * size * 0.56;
-            draw_line(bates, mb[0] + w - est_w - 32.0, mb[1] + 18.0);
+            draw_line(bates, w - est_w - 32.0, 18.0);
         }
 
         content.operations.push(Operation::new("Q", vec![]));
@@ -479,7 +466,7 @@ pub fn update_metadata(
                 if trimmed.is_empty() {
                     d.remove(key);
                 } else {
-                    d.set(key, Object::string_literal(trimmed));
+                    d.set(key, lopdf::text_string(trimmed));
                 }
             }
         };
@@ -824,7 +811,7 @@ pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
         Operation::new("rg", vec![1.0.into(), 1.0.into(), 1.0.into()]),
         Operation::new("Tf", vec!["F2".into(), 22.into()]),
         Operation::new("Td", vec![44.into(), 785.into()]),
-        Operation::new("Tj", vec![Object::string_literal(title)]),
+        Operation::new("Tj", vec![winansi(title)]),
         Operation::new("ET", vec![]),
     ];
 
@@ -842,7 +829,7 @@ pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
             ],
         ));
         ops.push(Operation::new("Td", vec![44.into(), y.into()]));
-        ops.push(Operation::new("Tj", vec![Object::string_literal(text)]));
+        ops.push(Operation::new("Tj", vec![winansi(text)]));
         ops.push(Operation::new("ET", vec![]));
     }
 
@@ -867,7 +854,7 @@ pub fn create_template_pdf(kind: TemplateKind, output: &Path) -> Result<()> {
         }),
     );
     let info_id = doc.add_object(dictionary! {
-        "Title" => Object::string_literal(title),
+        "Title" => lopdf::text_string(title),
         "Creator" => Object::string_literal("Paperbat Template Studio"),
     });
     let catalog_id = doc.add_object(dictionary! {

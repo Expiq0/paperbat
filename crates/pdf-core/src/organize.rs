@@ -1,7 +1,8 @@
+use crate::page::standalone_page;
 use crate::{PdfError, Result};
 use lopdf::{Document, Object, ObjectId, dictionary};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -73,10 +74,13 @@ pub fn merge_pdfs(inputs: &[PathBuf], output: &Path) -> Result<u32> {
         ));
     }
 
-    let mut max_id = 1u32;
     let mut documents_pages: BTreeMap<ObjectId, Object> = BTreeMap::new();
     let mut documents_objects: BTreeMap<ObjectId, Object> = BTreeMap::new();
     let mut merged = Document::with_version("1.5");
+    // Reserved first so that no object of the inputs can take these ids.
+    let pages_id = merged.new_object_id();
+    let catalog_id = merged.new_object_id();
+    let mut max_id = merged.max_id + 1;
 
     for path in inputs {
         let mut doc = Document::load(path)?;
@@ -85,15 +89,11 @@ pub fn merge_pdfs(inputs: &[PathBuf], output: &Path) -> Result<u32> {
 
         let page_ids: Vec<ObjectId> = doc.get_pages().into_values().collect();
         for page_id in page_ids {
-            if let Ok(obj) = doc.get_object(page_id) {
-                documents_pages.insert(page_id, obj.clone());
-            }
+            let page = standalone_page(&doc, page_id)?;
+            documents_pages.insert(page_id, Object::Dictionary(page));
         }
         documents_objects.extend(doc.objects);
     }
-
-    let pages_id = merged.new_object_id();
-    let catalog_id = merged.new_object_id();
 
     // Insert all non-root objects first, skipping old Catalog / Pages nodes
     let mut kids = Vec::with_capacity(documents_pages.len());
@@ -135,6 +135,7 @@ pub fn merge_pdfs(inputs: &[PathBuf], output: &Path) -> Result<u32> {
     merged.trailer.set("Root", catalog_id);
 
     merged.max_id = merged.objects.keys().map(|(id, _)| *id).max().unwrap_or(1);
+    merged.prune_objects();
     merged.renumber_objects();
     merged.compress();
 
@@ -191,35 +192,10 @@ pub fn reorder_and_transform(
     // Clone page dictionaries into fresh IDs so duplicates and different rotations work cleanly
     let pages_root_id = doc.new_object_id();
     let mut new_kids = Vec::with_capacity(transforms.len());
-    let mut inherited_cache: HashMap<ObjectId, Object> = HashMap::new();
 
     for t in transforms {
         let orig_id = source_pages[&t.source_page];
-        let mut dict = doc.get_object(orig_id)?.as_dict()?.clone();
-
-        // Inherit MediaBox/Resources from ancestor Pages nodes before reparenting
-        for inherited_key in [b"MediaBox".as_slice(), b"Resources".as_slice()] {
-            if !dict.has(inherited_key) {
-                let mut cur = dict.get(b"Parent").ok().and_then(|o| o.as_reference().ok());
-                for _ in 0..16 {
-                    let Some(pid) = cur else { break };
-                    if let Ok(Object::Dictionary(pdict)) = doc.get_object(pid) {
-                        if let Ok(val) = pdict.get(inherited_key) {
-                            inherited_cache.insert(orig_id, val.clone());
-                            dict.set(inherited_key, val.clone());
-                            break;
-                        }
-                        cur = pdict
-                            .get(b"Parent")
-                            .ok()
-                            .and_then(|o| o.as_reference().ok());
-                    } else {
-                        break;
-                    }
-                }
-            }
-        }
-        let _ = &inherited_cache;
+        let mut dict = standalone_page(&doc, orig_id)?;
 
         let current_rot = dict
             .get(b"Rotate")

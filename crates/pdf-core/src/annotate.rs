@@ -1,3 +1,4 @@
+use crate::page::{begin_overlay, displayed_size, winansi};
 use crate::{NormalizedRect, PdfError, Result};
 use lopdf::{Document, Object, ObjectId, content::Operation, dictionary};
 use serde::{Deserialize, Serialize};
@@ -23,39 +24,6 @@ impl RgbColor {
     }
 }
 
-fn page_dimensions_pt(doc: &Document, page_id: ObjectId) -> (f32, f32) {
-    let mut current = Some(page_id);
-    for _ in 0..16 {
-        let Some(id) = current else { break };
-        let Ok(Object::Dictionary(dict)) = doc.get_object(id) else {
-            break;
-        };
-        if let Ok(mb) = dict.get(b"MediaBox") {
-            let resolved = match mb {
-                Object::Reference(r) => doc.get_object(*r).ok(),
-                other => Some(other),
-            };
-            if let Some(Object::Array(arr)) = resolved
-                && arr.len() == 4
-            {
-                let nums: Vec<f32> = arr
-                    .iter()
-                    .filter_map(|o| match o {
-                        Object::Real(f) => Some(*f as f32),
-                        Object::Integer(i) => Some(*i as f32),
-                        _ => None,
-                    })
-                    .collect();
-                if nums.len() == 4 {
-                    return ((nums[2] - nums[0]).abs(), (nums[3] - nums[1]).abs());
-                }
-            }
-        }
-        current = dict.get(b"Parent").ok().and_then(|p| p.as_reference().ok());
-    }
-    (595.0, 842.0)
-}
-
 fn ensure_helvetica_font(doc: &mut Document, page_id: ObjectId, bold: bool) -> Result<String> {
     let base_font = if bold { "Helvetica-Bold" } else { "Helvetica" };
     let font_key = if bold { "PBHelvB" } else { "PBHelv" };
@@ -63,7 +31,7 @@ fn ensure_helvetica_font(doc: &mut Document, page_id: ObjectId, bold: bool) -> R
     let font_id = doc.add_object(dictionary! {
         "Type" => "Font",
         "Subtype" => "Type1",
-        "BaseFont" => base_font,
+        "BaseFont" => base_font, "Encoding" => "WinAnsiEncoding",
     });
 
     ensure_resource_entry(doc, page_id, b"Font", font_key.as_bytes(), font_id)?;
@@ -88,21 +56,8 @@ fn ensure_resource_entry(
     name: &[u8],
     target_id: ObjectId,
 ) -> Result<()> {
-    // Resolve or create page's own /Resources dictionary (clone if inherited/indirect so we don't mutate shared dicts unexpectedly)
-    let res_obj = {
-        let page_dict = doc.get_object(page_id)?.as_dict()?;
-        match page_dict.get(b"Resources").ok() {
-            Some(Object::Reference(r)) => doc
-                .get_object(*r)
-                .ok()
-                .and_then(|o| o.as_dict().ok())
-                .cloned(),
-            Some(Object::Dictionary(d)) => Some(d.clone()),
-            _ => None,
-        }
-    };
-
-    let mut resources = res_obj.unwrap_or_default();
+    // Own copy, including inherited entries, so shared dictionaries are never mutated
+    let mut resources = crate::edit_in_place::page_resources(doc, page_id);
     let mut subdict = match resources.get(category).ok() {
         Some(Object::Reference(r)) => doc
             .get_object(*r)
@@ -149,14 +104,13 @@ pub fn add_text_annotation(
     };
 
     let font_name = ensure_helvetica_font(&mut doc, page_id, false)?;
-    let (page_w, page_h) = page_dimensions_pt(&doc, page_id);
+    let (page_w, page_h) = displayed_size(&doc, page_id);
     let size = font_size.clamp(6.0, 96.0);
     let x_pt = x_norm.clamp(0.0, 0.98) * page_w;
     let mut y_pt = (page_h - (y_norm.clamp(0.0, 0.98) * page_h) - size).max(8.0);
     let c = color.clamp();
 
-    let mut content = doc.get_and_decode_page_content(page_id)?;
-    content.operations.push(Operation::new("q", vec![]));
+    let mut content = begin_overlay(&doc, page_id)?;
     for line in text.lines() {
         content.operations.push(Operation::new("BT", vec![]));
         content.operations.push(Operation::new(
@@ -172,7 +126,7 @@ pub fn add_text_annotation(
             .push(Operation::new("Td", vec![x_pt.into(), y_pt.into()]));
         content
             .operations
-            .push(Operation::new("Tj", vec![Object::string_literal(line)]));
+            .push(Operation::new("Tj", vec![winansi(line)]));
         content.operations.push(Operation::new("ET", vec![]));
         y_pt -= size * 1.28;
     }
@@ -202,15 +156,14 @@ pub fn add_highlight_rect(
     };
 
     let gs_name = ensure_alpha_extgstate(&mut doc, page_id, 0.35)?;
-    let (page_w, page_h) = page_dimensions_pt(&doc, page_id);
+    let (page_w, page_h) = displayed_size(&doc, page_id);
     let w_pt = rect.width.clamp(0.01, 1.0) * page_w;
     let h_pt = rect.height.clamp(0.01, 1.0) * page_h;
     let x_pt = rect.x.clamp(0.0, 1.0) * page_w;
     let y_pt = (page_h - (rect.y.clamp(0.0, 1.0) * page_h) - h_pt).max(0.0);
     let c = color.clamp();
 
-    let mut content = doc.get_and_decode_page_content(page_id)?;
-    content.operations.push(Operation::new("q", vec![]));
+    let mut content = begin_overlay(&doc, page_id)?;
     content.operations.push(Operation::new(
         "gs",
         vec![Object::Name(gs_name.into_bytes())],
@@ -218,161 +171,6 @@ pub fn add_highlight_rect(
     content.operations.push(Operation::new(
         "rg",
         vec![c.r.into(), c.g.into(), c.b.into()],
-    ));
-    content.operations.push(Operation::new(
-        "re",
-        vec![x_pt.into(), y_pt.into(), w_pt.into(), h_pt.into()],
-    ));
-    content.operations.push(Operation::new("f", vec![]));
-    content.operations.push(Operation::new("Q", vec![]));
-
-    doc.change_page_content(page_id, content.encode()?)?;
-    crate::save_doc_atomic(&mut doc, output)?;
-    Ok(())
-}
-
-/// Permanently redact a region on a PDF page:
-/// 1. Removes every underlying text (`Tj`/`TJ`/`'`/`"`) and embedded image (`Do`) operator whose
-///    bounding box intersects the redaction rectangle so redacted content cannot be copied or extracted.
-/// 2. Removes any page annotations (`/Annots`) whose `/Rect` overlaps the redacted region.
-/// 3. Burns a solid opaque black redaction box over the area.
-pub fn add_redact_rect(
-    input: &Path,
-    page_1based: u32,
-    rect: NormalizedRect,
-    output: &Path,
-) -> Result<()> {
-    let rx0 = rect.x.clamp(0.0, 1.0);
-    let ry0 = rect.y.clamp(0.0, 1.0);
-    let rw = rect.width.clamp(0.01, 1.0);
-    let rh = rect.height.clamp(0.01, 1.0);
-    let rx1 = (rx0 + rw).min(1.0);
-    let ry1 = (ry0 + rh).min(1.0);
-    let pad = 0.002_f32;
-
-    let intersects_norm = |bx: f32, by: f32, bw: f32, bh: f32| -> bool {
-        bx <= rx1 + pad && (bx + bw) >= rx0 - pad && by <= ry1 + pad && (by + bh) >= ry0 - pad
-    };
-
-    // Identify every text and image drawing operator intersecting the redaction box
-    let mut scrub_ops = std::collections::HashSet::<usize>::new();
-    if let Ok(elements) = crate::inspect_page_elements(input, page_1based) {
-        for tb in &elements.text_blocks {
-            if intersects_norm(tb.x, tb.y, tb.width, tb.height) {
-                scrub_ops.insert(tb.op_index);
-            }
-        }
-        for ib in &elements.image_blocks {
-            if intersects_norm(ib.x, ib.y, ib.width, ib.height) {
-                scrub_ops.insert(ib.op_index);
-            }
-        }
-    }
-
-    let mut doc = Document::load(input)?;
-    let pages = doc.get_pages();
-    let total = pages.len() as u32;
-    let Some(&page_id) = pages.get(&page_1based) else {
-        return Err(PdfError::PageOutOfRange {
-            page: page_1based,
-            total,
-        });
-    };
-
-    let (page_w, page_h) = page_dimensions_pt(&doc, page_id);
-    let w_pt = rw * page_w;
-    let h_pt = rh * page_h;
-    let x_pt = rx0 * page_w;
-    let y_pt = (page_h - (ry0 * page_h) - h_pt).max(0.0);
-
-    let mut content = doc.get_and_decode_page_content(page_id)?;
-    if !scrub_ops.is_empty() {
-        let mut filtered = Vec::with_capacity(content.operations.len() + 6);
-        for (idx, op) in content.operations.into_iter().enumerate() {
-            if scrub_ops.contains(&idx) {
-                // Preserve line advancement for `'` / `"` while permanently deleting the text payload
-                if op.operator == "'" || op.operator == "\"" {
-                    filtered.push(Operation::new("T*", vec![]));
-                }
-                continue;
-            }
-            filtered.push(op);
-        }
-        content.operations = filtered;
-    }
-
-    // Remove overlapping page annotations (/Annots) so sticky notes/links inside the box cannot leak
-    let annot_ids_to_keep: Option<Vec<Object>> = {
-        let page_dict = doc.get_object(page_id).ok().and_then(|o| o.as_dict().ok());
-        page_dict
-            .and_then(|d| d.get(b"Annots").ok())
-            .and_then(|a| match a {
-                Object::Array(arr) => Some(arr.clone()),
-                Object::Reference(r) => doc
-                    .get_object(*r)
-                    .ok()
-                    .and_then(|o| o.as_array().ok())
-                    .cloned(),
-                _ => None,
-            })
-            .map(|annots| {
-                annots
-                    .into_iter()
-                    .filter(|item| {
-                        let dict_opt = match item {
-                            Object::Reference(r) => {
-                                doc.get_object(*r).ok().and_then(|o| o.as_dict().ok())
-                            }
-                            Object::Dictionary(d) => Some(d),
-                            _ => None,
-                        };
-                        let Some(adict) = dict_opt else {
-                            return true;
-                        };
-                        let Ok(Object::Array(r_arr)) = adict.get(b"Rect") else {
-                            return true;
-                        };
-                        if r_arr.len() != 4 {
-                            return true;
-                        }
-                        let nums: Vec<f32> = r_arr
-                            .iter()
-                            .filter_map(|o| match o {
-                                Object::Real(f) => Some(*f as f32),
-                                Object::Integer(i) => Some(*i as f32),
-                                _ => None,
-                            })
-                            .collect();
-                        if nums.len() != 4 {
-                            return true;
-                        }
-                        let ax0 = nums[0].min(nums[2]);
-                        let ax1 = nums[0].max(nums[2]);
-                        let ay0 = nums[1].min(nums[3]);
-                        let ay1 = nums[1].max(nums[3]);
-                        let overlaps = ax0 <= (x_pt + w_pt)
-                            && ax1 >= x_pt
-                            && ay0 <= (y_pt + h_pt)
-                            && ay1 >= y_pt;
-                        !overlaps
-                    })
-                    .collect()
-            })
-    };
-    if let Some(kept) = annot_ids_to_keep
-        && let Ok(page_dict) = doc.get_object_mut(page_id).and_then(|o| o.as_dict_mut())
-    {
-        if kept.is_empty() {
-            page_dict.remove(b"Annots");
-        } else {
-            page_dict.set("Annots", Object::Array(kept));
-        }
-    }
-
-    content.operations.push(Operation::new("q", vec![]));
-    content.operations.push(Operation::new(
-        "rg",
-        vec![0.0.into(), 0.0.into(), 0.0.into()],
     ));
     content.operations.push(Operation::new(
         "re",
@@ -493,7 +291,7 @@ pub fn add_stamp(
     let gs_wash = ensure_alpha_extgstate(&mut doc, page_id, 0.08)?;
     let gs_grain = ensure_alpha_extgstate(&mut doc, page_id, 0.42)?;
 
-    let (page_w, page_h) = page_dimensions_pt(&doc, page_id);
+    let (page_w, page_h) = displayed_size(&doc, page_id);
     let w_pt = (rect.width.clamp(0.14, 0.8) * page_w).max(118.0);
     let h_pt = (rect.height.clamp(0.055, 0.3) * page_h).max(46.0);
     let x_pt = rect.x.clamp(0.0, 1.0) * page_w;
@@ -528,10 +326,9 @@ pub fn add_stamp(
     let rule_y = sub_y + sub_size * 1.15;
     let top_rule_y = inner_hh - sub_size * 0.95;
 
-    let mut content = doc.get_and_decode_page_content(page_id)?;
+    let mut content = begin_overlay(&doc, page_id)?;
     let ops = &mut content.operations;
 
-    ops.push(Operation::new("q", vec![]));
     // Transform into stamp local coordinates (origin at center, rotated -6.5 deg)
     ops.push(Operation::new(
         "cm",
@@ -615,7 +412,7 @@ pub fn add_stamp(
     ));
     ops.push(Operation::new("Tc", vec![0.8.into()]));
     ops.push(Operation::new("Td", vec![text_x.into(), text_y.into()]));
-    ops.push(Operation::new("Tj", vec![Object::string_literal(clean)]));
+    ops.push(Operation::new("Tj", vec![winansi(clean)]));
     ops.push(Operation::new("ET", vec![]));
 
     // 4. Lower band subtitle
@@ -626,7 +423,7 @@ pub fn add_stamp(
     ));
     ops.push(Operation::new("Tc", vec![0.6.into()]));
     ops.push(Operation::new("Td", vec![sub_x.into(), sub_y.into()]));
-    ops.push(Operation::new("Tj", vec![Object::string_literal(sub_text)]));
+    ops.push(Operation::new("Tj", vec![winansi(sub_text)]));
     ops.push(Operation::new("ET", vec![]));
 
     // 5. Subtle organic rubber-ink distressed micro-flecks (deterministic LCG, zero external deps)
@@ -690,14 +487,13 @@ pub fn add_watermark(
     for page_id in page_ids {
         let font_name = ensure_helvetica_font(&mut doc, page_id, true)?;
         let gs_name = ensure_alpha_extgstate(&mut doc, page_id, alpha)?;
-        let (page_w, page_h) = page_dimensions_pt(&doc, page_id);
+        let (page_w, page_h) = displayed_size(&doc, page_id);
 
-        let approx_w = clean.len() as f32 * size * 0.55;
+        let approx_w = clean.chars().count() as f32 * size * 0.55;
         let cx = page_w * 0.5 - (approx_w * cos45) * 0.5;
         let cy = page_h * 0.5 - (approx_w * sin45) * 0.5;
 
-        let mut content = doc.get_and_decode_page_content(page_id)?;
-        content.operations.push(Operation::new("q", vec![]));
+        let mut content = begin_overlay(&doc, page_id)?;
         content.operations.push(Operation::new(
             "gs",
             vec![Object::Name(gs_name.into_bytes())],
@@ -724,7 +520,7 @@ pub fn add_watermark(
         ));
         content
             .operations
-            .push(Operation::new("Tj", vec![Object::string_literal(clean)]));
+            .push(Operation::new("Tj", vec![winansi(clean)]));
         content.operations.push(Operation::new("ET", vec![]));
         content.operations.push(Operation::new("Q", vec![]));
 

@@ -31,7 +31,7 @@ fn pixmap_to_rgba_image(pixmap: &hayro::vello_cpu::Pixmap) -> Result<RgbaImage> 
 
     // vello_cpu::Pixmap stores premultiplied RGBA8; un-premultiply onto white paper background
     let mut out = Vec::with_capacity(raw.len());
-    for px in raw.chunks_exact(4) {
+    for px in raw.as_chunks::<4>().0 {
         let a = px[3] as u32;
         if a == 255 {
             out.extend_from_slice(&[px[0], px[1], px[2], 255]);

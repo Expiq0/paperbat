@@ -57,7 +57,7 @@ pub struct PageEditableContent {
     pub image_blocks: Vec<EditableImageBlock>,
 }
 
-fn num_from_obj(o: &Object) -> Option<f32> {
+pub(crate) fn num_from_obj(o: &Object) -> Option<f32> {
     match o {
         Object::Real(f) => Some(*f as f32),
         Object::Integer(i) => Some(*i as f32),
@@ -65,7 +65,7 @@ fn num_from_obj(o: &Object) -> Option<f32> {
     }
 }
 
-fn resolve_obj<'a>(doc: &'a Document, obj: &'a Object) -> Option<&'a Object> {
+pub(crate) fn resolve_obj<'a>(doc: &'a Document, obj: &'a Object) -> Option<&'a Object> {
     match obj {
         Object::Reference(r) => doc.get_object(*r).ok(),
         other => Some(other),
@@ -97,7 +97,7 @@ fn read_inherited_box(doc: &Document, page_id: ObjectId, key: &[u8]) -> Option<[
     None
 }
 
-fn page_visible_box(doc: &Document, page_id: ObjectId) -> [f32; 4] {
+pub(crate) fn page_visible_box(doc: &Document, page_id: ObjectId) -> [f32; 4] {
     let media = read_inherited_box(doc, page_id, b"MediaBox").unwrap_or([0.0, 0.0, 595.0, 842.0]);
     if let Some(crop) = read_inherited_box(doc, page_id, b"CropBox") {
         let x0 = media[0].max(crop[0]);
@@ -111,7 +111,7 @@ fn page_visible_box(doc: &Document, page_id: ObjectId) -> [f32; 4] {
     media
 }
 
-fn page_rotation(doc: &Document, page_id: ObjectId) -> i32 {
+pub(crate) fn page_rotation(doc: &Document, page_id: ObjectId) -> i32 {
     let mut current = Some(page_id);
     for _ in 0..16 {
         let Some(id) = current else { break };
@@ -157,8 +157,50 @@ fn pdf_rect_to_norm(
     (nx, ny, nw, nh)
 }
 
+/// Inverse of [`pdf_rect_to_norm`]: normalized rectangle on the displayed page to user space.
+pub(crate) fn norm_rect_to_pdf(
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    vb: [f32; 4],
+    rotation: i32,
+) -> [f32; 4] {
+    let (x1, y1) = (x + width, y + height);
+    let (u0, v0, u1, v1) = match rotation {
+        90 => (y, x, y1, x1),
+        180 => (1.0 - x1, y, 1.0 - x, y1),
+        270 => (1.0 - y1, 1.0 - x1, 1.0 - y, 1.0 - x),
+        _ => (x, 1.0 - y1, x1, 1.0 - y),
+    };
+    let (w, h) = (vb[2] - vb[0], vb[3] - vb[1]);
+    [
+        vb[0] + u0 * w,
+        vb[1] + v0 * h,
+        vb[0] + u1 * w,
+        vb[1] + v1 * h,
+    ]
+}
+
+/// Copy of the resources in effect for a page: the nearest `/Resources`, own or inherited.
+pub(crate) fn page_resources(doc: &Document, page_id: ObjectId) -> lopdf::Dictionary {
+    let mut current = Some(page_id);
+    for _ in 0..64 {
+        let Some(Ok(dict)) = current.map(|id| doc.get_dictionary(id)) else {
+            break;
+        };
+        if let Ok(entry) = dict.get(b"Resources")
+            && let Some(Ok(resources)) = resolve_obj(doc, entry).map(Object::as_dict)
+        {
+            return resources.clone();
+        }
+        current = dict.get(b"Parent").ok().and_then(|p| p.as_reference().ok());
+    }
+    lopdf::Dictionary::new()
+}
+
 /// 2D affine matrix `[a, b, c, d, e, f]` matching PDF CTM / Text Matrix conventions.
-fn mat_mul(m1: [f32; 6], m2: [f32; 6]) -> [f32; 6] {
+pub(crate) fn mat_mul(m1: [f32; 6], m2: [f32; 6]) -> [f32; 6] {
     [
         m1[0] * m2[0] + m1[2] * m2[1],
         m1[1] * m2[0] + m1[3] * m2[1],
@@ -169,7 +211,7 @@ fn mat_mul(m1: [f32; 6], m2: [f32; 6]) -> [f32; 6] {
     ]
 }
 
-fn mat_point(m: [f32; 6], x: f32, y: f32) -> (f32, f32) {
+pub(crate) fn mat_point(m: [f32; 6], x: f32, y: f32) -> (f32, f32) {
     (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5])
 }
 
@@ -323,7 +365,7 @@ fn fallback_char_width_em(ch: char, family: &str, is_bold: bool) -> f32 {
 }
 
 #[derive(Debug, Clone)]
-struct FontMetrics {
+pub(crate) struct FontMetrics {
     base_name: String,
     family: String,
     is_bold: bool,
@@ -335,8 +377,10 @@ struct FontMetrics {
     cid_ranges: Vec<(u16, u16, f32)>,
     default_width: Option<f32>,
     width_scale: f32,
-    ascent_em: f32,
-    descent_em: f32,
+    pub(crate) ascent_em: f32,
+    pub(crate) descent_em: f32,
+    /// Vertical writing mode (`Identity-V` and similar CMaps)
+    pub(crate) is_vertical: bool,
 }
 
 impl Default for FontMetrics {
@@ -355,12 +399,17 @@ impl Default for FontMetrics {
             width_scale: 1.0,
             ascent_em: 0.88,
             descent_em: 0.22,
+            is_vertical: false,
         }
     }
 }
 
 impl FontMetrics {
-    fn from_dict(doc: &Document, font_dict: &lopdf::Dictionary, fallback_key: &str) -> Self {
+    pub(crate) fn from_dict(
+        doc: &Document,
+        font_dict: &lopdf::Dictionary,
+        fallback_key: &str,
+    ) -> Self {
         let mut metrics = Self {
             base_name: fallback_key.to_string(),
             ..Default::default()
@@ -388,6 +437,7 @@ impl FontMetrics {
                 .ok()
                 .and_then(|o| resolve_obj(doc, o))
                 .and_then(|o| o.as_name().ok());
+            metrics.is_vertical = enc_name.is_some_and(|n| n.ends_with(b"-V"));
             // Most Type0 fonts (Word, LibreOffice, Google Docs, Chrome) use 2-byte Identity-H CIDs
             metrics.is_composite_2byte =
                 !matches!(enc_name, Some(b"WinAnsiEncoding" | b"MacRomanEncoding"));
@@ -566,7 +616,7 @@ impl FontMetrics {
             && (!self.cid_widths.is_empty() || !self.cid_ranges.is_empty())
         {
             let mut decoded_chars = decoded.chars();
-            for pair in bytes.chunks_exact(2) {
+            for pair in bytes.as_chunks::<2>().0 {
                 let cid = u16::from_be_bytes([pair[0], pair[1]]);
                 let ch = decoded_chars.next().unwrap_or('a');
                 let w = self
@@ -610,7 +660,7 @@ fn decode_bytes_with_enc(bytes: &[u8], encoding: Option<&lopdf::Encoding<'_>>) -
     String::from_utf8_lossy(bytes).into_owned()
 }
 
-struct MeasuredTextOp {
+pub(crate) struct MeasuredTextOp {
     /// Full decoded text (with internal spaces, outer whitespace trimmed)
     text: String,
     /// Whether the raw decoded PDF string began or ended with explicit whitespace
@@ -621,10 +671,10 @@ struct MeasuredTextOp {
     /// Horizontal advance in text space right after the last visible non-whitespace glyph
     vis_end_adv: f32,
     /// Full horizontal advance in text space (to advance `tm` for any subsequent `Tj`/`TJ`)
-    total_adv: f32,
+    pub(crate) total_adv: f32,
 }
 
-fn measure_and_decode_text_op(
+pub(crate) fn measure_and_decode_text_op(
     op: &Operation,
     encoding: Option<&lopdf::Encoding<'_>>,
     metrics: &FontMetrics,
@@ -1334,19 +1384,7 @@ fn ensure_edit_standard_font(
         (_, false, false) => ("PBEditHelv", "Helvetica"),
     };
 
-    let res_obj = {
-        let pd = doc.get_object(page_id)?.as_dict()?;
-        match pd.get(b"Resources").ok() {
-            Some(Object::Reference(r)) => doc
-                .get_object(*r)
-                .ok()
-                .and_then(|o| o.as_dict().ok())
-                .cloned(),
-            Some(Object::Dictionary(d)) => Some(d.clone()),
-            _ => None,
-        }
-    };
-    let mut resources = res_obj.unwrap_or_default();
+    let mut resources = page_resources(doc, page_id);
     let mut fonts = match resources.get(b"Font").ok() {
         Some(Object::Reference(r)) => doc
             .get_object(*r)
@@ -1375,7 +1413,7 @@ fn ensure_edit_standard_font(
 }
 
 /// Encode UTF-8 text cleanly into WinAnsi (Windows-1252) bytes for Standard-14 Type1 fonts.
-fn encode_winansi_bytes(text: &str) -> Vec<u8> {
+pub(crate) fn encode_winansi_bytes(text: &str) -> Vec<u8> {
     let mut out = Vec::with_capacity(text.len());
     for ch in text.chars() {
         let b = match ch {
@@ -1733,8 +1771,19 @@ pub fn delete_pdf_image(
             "Operation {op_index} is not an image drawing operator"
         )));
     }
-    content.operations.remove(op_index);
+    let removed = content.operations.remove(op_index);
+    let image_id = removed
+        .operands
+        .first()
+        .and_then(|o| o.as_name().ok())
+        .and_then(|name| {
+            let resources = page_resources(&doc, page_id);
+            let xobjects = resolve_obj(&doc, resources.get(b"XObject").ok()?)?;
+            xobjects.as_dict().ok()?.get(name).ok()?.as_reference().ok()
+        });
     doc.change_page_content(page_id, content.encode()?)?;
+    // Best effort: the drawing is already gone, this only drops the leftover image data.
+    let _ = crate::redact::delete_undrawn_xobjects(&mut doc, &image_id.into_iter().collect());
     doc.prune_objects();
 
     crate::save_doc_atomic(&mut doc, output)?;

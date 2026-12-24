@@ -1,3 +1,4 @@
+use crate::page::{begin_overlay, displayed_size, on_states, standalone_page};
 use crate::{NormalizedRect, PdfError, Result, split_pdf};
 use flate2::{Compression, write::ZlibEncoder};
 use image::{ColorType, codecs::jpeg::JpegEncoder};
@@ -44,14 +45,18 @@ pub struct PreflightReport {
 fn decode_pdf_string(bytes: &[u8]) -> String {
     if bytes.len() >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF {
         let u16s: Vec<u16> = bytes[2..]
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| u16::from_be_bytes([c[0], c[1]]))
             .collect();
         return String::from_utf16_lossy(&u16s).trim().to_string();
     }
     if bytes.len() >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE {
         let u16s: Vec<u16> = bytes[2..]
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .collect();
         return String::from_utf16_lossy(&u16s).trim().to_string();
@@ -164,7 +169,7 @@ fn walk_name_tree(
     if let Ok(names_obj) = dict.get(b"Names")
         && let Some(arr) = resolve_array(doc, names_obj)
     {
-        for pair in arr.chunks_exact(2) {
+        for pair in arr.as_chunks::<2>().0 {
             let key = match &pair[0] {
                 Object::String(b, _) => decode_pdf_string(b),
                 Object::Name(n) => String::from_utf8_lossy(n).to_string(),
@@ -529,29 +534,47 @@ pub fn fill_form_fields(
         };
 
         if field.raw_ft == "Btn" {
-            let trimmed = new_val.trim();
-            let lower = trimmed.to_lowercase();
-            let state_name = if matches!(lower.as_str(), "true" | "yes" | "on" | "1" | "checked") {
-                b"Yes".to_vec()
-            } else if matches!(lower.as_str(), "false" | "no" | "off" | "0" | "") {
-                b"Off".to_vec()
-            } else {
-                trimmed.trim_start_matches('/').as_bytes().to_vec()
+            let wanted = new_val.trim().trim_start_matches('/');
+            // Every widget names its own "on" state (`Yes`, `On`, `1`, `Si`...).
+            let widgets: Vec<(ObjectId, Vec<Vec<u8>>)> = std::iter::once(&field_id)
+                .chain(&field.widget_kid_ids)
+                .filter_map(|id| Some((*id, on_states(&doc, doc.get_dictionary(*id).ok()?))))
+                .collect();
+            let mut states = widgets.iter().flat_map(|(_, states)| states);
+            let lower = wanted.to_lowercase();
+            let named = states
+                .clone()
+                .find(|s| String::from_utf8_lossy(s).to_lowercase() == lower);
+            let state_name = match (named, lower.as_str()) {
+                (Some(state), _) => state.clone(),
+                (None, "false" | "no" | "off" | "0" | "") => b"Off".to_vec(),
+                (None, "true" | "yes" | "on" | "1" | "checked") => {
+                    states.next().cloned().unwrap_or_else(|| b"Yes".to_vec())
+                }
+                (None, _) => wanted.as_bytes().to_vec(),
             };
 
             if let Ok(dict) = doc.get_object_mut(field_id).and_then(Object::as_dict_mut) {
                 dict.set("V", Object::Name(state_name.clone()));
-                dict.set("AS", Object::Name(state_name.clone()));
                 updated += 1;
             }
-            for &kid_id in &field.widget_kid_ids {
-                if let Ok(kdict) = doc.get_object_mut(kid_id).and_then(Object::as_dict_mut) {
-                    kdict.set("AS", Object::Name(state_name.clone()));
+            for (id, states) in widgets {
+                if id == field_id && !field.widget_kid_ids.is_empty() {
+                    continue;
+                }
+                let on = states.is_empty() || states.contains(&state_name);
+                let shown = if on {
+                    state_name.clone()
+                } else {
+                    b"Off".to_vec()
+                };
+                if let Ok(dict) = doc.get_object_mut(id).and_then(Object::as_dict_mut) {
+                    dict.set("AS", Object::Name(shown));
                 }
             }
         } else {
             if let Ok(dict) = doc.get_object_mut(field_id).and_then(Object::as_dict_mut) {
-                dict.set("V", Object::string_literal(new_val.as_str()));
+                dict.set("V", lopdf::text_string(new_val));
                 dict.remove(b"AP");
                 updated += 1;
             }
@@ -885,30 +908,7 @@ pub fn insert_blank_page(input: &Path, after_page_1based: u32, output: &Path) ->
     }
 
     for (page_num, orig_id) in source_pages {
-        let mut dict = doc.get_object(orig_id)?.as_dict()?.clone();
-
-        // Inherit MediaBox/Resources from ancestor Pages nodes before reparenting
-        for inherited_key in [b"MediaBox".as_slice(), b"Resources".as_slice()] {
-            if !dict.has(inherited_key) {
-                let mut cur = dict.get(b"Parent").ok().and_then(|o| o.as_reference().ok());
-                for _ in 0..16 {
-                    let Some(pid) = cur else { break };
-                    if let Ok(Object::Dictionary(pdict)) = doc.get_object(pid) {
-                        if let Ok(val) = pdict.get(inherited_key) {
-                            dict.set(inherited_key, val.clone());
-                            break;
-                        }
-                        cur = pdict
-                            .get(b"Parent")
-                            .ok()
-                            .and_then(|o| o.as_reference().ok());
-                    } else {
-                        break;
-                    }
-                }
-            }
-        }
-
+        let mut dict = standalone_page(&doc, orig_id)?;
         dict.set("Parent", pages_root_id);
         let cloned_id = doc.add_object(Object::Dictionary(dict));
         new_kids.push(Object::Reference(cloned_id));
@@ -1074,19 +1074,7 @@ pub fn insert_image_on_page(
     };
 
     let img_name = format!("PBImg{}", img_id.0);
-    let existing_res = {
-        let pd = doc.get_object(page_id)?.as_dict()?;
-        match pd.get(b"Resources").ok() {
-            Some(Object::Reference(r)) => doc
-                .get_object(*r)
-                .ok()
-                .and_then(|o| o.as_dict().ok())
-                .cloned(),
-            Some(Object::Dictionary(d)) => Some(d.clone()),
-            _ => None,
-        }
-    };
-    let mut resources = existing_res.unwrap_or_default();
+    let mut resources = crate::edit_in_place::page_resources(&doc, page_id);
     let mut xobjects = match resources.get(b"XObject").ok() {
         Some(Object::Reference(r)) => doc
             .get_object(*r)
@@ -1103,17 +1091,14 @@ pub fn insert_image_on_page(
         pd.set("Resources", Object::Dictionary(resources));
     }
 
-    let mb = page_box(&doc, page_id);
-    let page_w = (mb[2] - mb[0]).abs().max(1.0);
-    let page_h = (mb[3] - mb[1]).abs().max(1.0);
+    let (page_w, page_h) = displayed_size(&doc, page_id);
 
     let w_pt = rect.width.clamp(0.02, 1.0) * page_w;
     let h_pt = rect.height.clamp(0.02, 1.0) * page_h;
-    let x_pt = mb[0] + rect.x.clamp(0.0, 1.0) * page_w;
-    let y_pt = mb[1] + (page_h - rect.y.clamp(0.0, 1.0) * page_h - h_pt).max(0.0);
+    let x_pt = rect.x.clamp(0.0, 1.0) * page_w;
+    let y_pt = (page_h - rect.y.clamp(0.0, 1.0) * page_h - h_pt).max(0.0);
 
-    let mut content = doc.get_and_decode_page_content(page_id)?;
-    content.operations.push(Operation::new("q", vec![]));
+    let mut content = begin_overlay(&doc, page_id)?;
     content.operations.push(Operation::new(
         "cm",
         vec![

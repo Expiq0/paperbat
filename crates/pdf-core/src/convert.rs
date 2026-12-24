@@ -1,3 +1,4 @@
+use crate::page::winansi;
 use crate::{PdfError, Result};
 use image::{ColorType, codecs::jpeg::JpegEncoder};
 use lopdf::{
@@ -109,7 +110,7 @@ pub fn create_sample_pdf(output: &Path, num_pages: u32) -> Result<()> {
     let font_id = doc.add_object(dictionary! {
         "Type" => "Font",
         "Subtype" => "Type1",
-        "BaseFont" => "Helvetica",
+        "BaseFont" => "Helvetica", "Encoding" => "WinAnsiEncoding",
     });
     let resources_id = doc.add_object(dictionary! {
         "Font" => dictionary! {
@@ -132,7 +133,7 @@ pub fn create_sample_pdf(output: &Path, num_pages: u32) -> Result<()> {
                 Operation::new("Td", vec![64.into(), 760.into()]),
                 Operation::new(
                     "Tj",
-                    vec![Object::string_literal(format!(
+                    vec![winansi(format!(
                         "Paperbat Sample - Page {page_idx} of {count}"
                     ))],
                 ),
@@ -144,7 +145,7 @@ pub fn create_sample_pdf(output: &Path, num_pages: u32) -> Result<()> {
                 Operation::new("Td", vec![64.into(), 690.into()]),
                 Operation::new(
                     "Tj",
-                    vec![Object::string_literal(
+                    vec![winansi(
                         "100% Pure-Rust Offline PDF Engine (hayro + lopdf).",
                     )],
                 ),
@@ -318,7 +319,7 @@ fn wrap_paragraph_lines(text: &str, max_chars: usize) -> Vec<String> {
     for word in text.split_whitespace() {
         if cur.is_empty() {
             cur.push_str(word);
-        } else if cur.len() + 1 + word.len() <= max_chars {
+        } else if cur.chars().count() + 1 + word.chars().count() <= max_chars {
             cur.push(' ');
             cur.push_str(word);
         } else {
@@ -355,12 +356,12 @@ pub fn docx_to_pdf(input: &Path, output: &Path) -> Result<u32> {
     let font_regular = doc.add_object(dictionary! {
         "Type" => "Font",
         "Subtype" => "Type1",
-        "BaseFont" => "Helvetica",
+        "BaseFont" => "Helvetica", "Encoding" => "WinAnsiEncoding",
     });
     let font_bold = doc.add_object(dictionary! {
         "Type" => "Font",
         "Subtype" => "Type1",
-        "BaseFont" => "Helvetica-Bold",
+        "BaseFont" => "Helvetica-Bold", "Encoding" => "WinAnsiEncoding",
     });
     let resources_id = doc.add_object(dictionary! {
         "Font" => dictionary! {
@@ -384,10 +385,7 @@ pub fn docx_to_pdf(input: &Path, output: &Path) -> Result<u32> {
         ));
         current_ops.push(Operation::new("Tf", vec!["F1".into(), 11.into()]));
         current_ops.push(Operation::new("Td", vec![margin_x.into(), top_y.into()]));
-        current_ops.push(Operation::new(
-            "Tj",
-            vec![Object::string_literal("(Empty Word document)")],
-        ));
+        current_ops.push(Operation::new("Tj", vec![winansi("(Empty Word document)")]));
         current_ops.push(Operation::new("ET", vec![]));
     } else {
         for (is_bold, font_size, text) in paragraphs {
@@ -401,17 +399,6 @@ pub fn docx_to_pdf(input: &Path, output: &Path) -> Result<u32> {
                     page_ops.push(std::mem::take(&mut current_ops));
                     y = top_y;
                 }
-                let ascii_safe: String = line
-                    .chars()
-                    .map(|c| match c {
-                        '\u{2018}' | '\u{2019}' => '\'',
-                        '\u{201C}' | '\u{201D}' => '"',
-                        '\u{2013}' | '\u{2014}' => '-',
-                        '\u{2022}' => '*',
-                        c if (c as u32) <= 0xFF => c,
-                        _ => '?',
-                    })
-                    .collect();
                 current_ops.push(Operation::new("BT", vec![]));
                 current_ops.push(Operation::new(
                     "rg",
@@ -422,10 +409,7 @@ pub fn docx_to_pdf(input: &Path, output: &Path) -> Result<u32> {
                     vec![font_key.into(), font_size.into()],
                 ));
                 current_ops.push(Operation::new("Td", vec![margin_x.into(), y.into()]));
-                current_ops.push(Operation::new(
-                    "Tj",
-                    vec![Object::string_literal(ascii_safe)],
-                ));
+                current_ops.push(Operation::new("Tj", vec![winansi(line)]));
                 current_ops.push(Operation::new("ET", vec![]));
                 y -= leading;
             }
@@ -466,7 +450,7 @@ pub fn docx_to_pdf(input: &Path, output: &Path) -> Result<u32> {
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_else(|| "Word Document".to_string());
     let info_id = doc.add_object(dictionary! {
-        "Title" => Object::string_literal(title),
+        "Title" => lopdf::text_string(&title),
         "Creator" => Object::string_literal("Paperbat"),
     });
     let catalog_id = doc.add_object(dictionary! {

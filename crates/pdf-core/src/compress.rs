@@ -1,7 +1,12 @@
 use crate::Result;
-use image::{ColorType, DynamicImage, RgbImage, codecs::jpeg::JpegEncoder, imageops::FilterType};
+use image::{
+    ColorType, DynamicImage, ExtendedColorType, ImageDecoder, RgbImage,
+    codecs::jpeg::{JpegDecoder, JpegEncoder},
+    imageops::FilterType,
+};
 use lopdf::{Document, Object, ObjectId};
 use serde::{Deserialize, Serialize};
+use std::io::Cursor;
 use std::path::Path;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -78,7 +83,8 @@ fn try_recompress_image_stream(
     {
         return false;
     }
-    if dict.has(b"SMask") || dict.has(b"Mask") {
+    // A custom /Decode remaps the samples and would no longer match the re-encoded ones
+    if dict.has(b"SMask") || dict.has(b"Mask") || dict.has(b"Decode") {
         return false;
     }
 
@@ -110,7 +116,15 @@ fn try_recompress_image_stream(
     let original_len = stream.content.len();
 
     let dynamic_img: Option<DynamicImage> = match filter {
-        Some(b"DCTDecode") => image::load_from_memory(&stream.content).ok(),
+        Some(b"DCTDecode") => {
+            // CMYK would be converted to RGB without its colour profile
+            let is_cmyk = JpegDecoder::new(Cursor::new(&stream.content))
+                .is_ok_and(|d| d.original_color_type() == ExtendedColorType::Cmyk8);
+            if is_cmyk {
+                return false;
+            }
+            image::load_from_memory(&stream.content).ok()
+        }
         Some(b"FlateDecode") | None => {
             if color_space != Some(b"DeviceRGB") {
                 return false;
@@ -192,13 +206,13 @@ pub fn compress_pdf(
     doc.renumber_objects();
     doc.compress();
 
-    let mut file = std::fs::File::create(output)?;
     // Use PDF 1.5+ modern compressed object/xref streams for maximum structural savings
-    if doc.save_modern(&mut file).is_err() {
-        let mut fallback = std::fs::File::create(output)?;
-        doc.save_to(&mut fallback)?;
+    let mut bytes = Vec::new();
+    if doc.save_modern(&mut bytes).is_err() {
+        crate::save_doc_atomic(&mut doc, output)?;
+    } else {
+        crate::write_atomic(output, |file| Ok(std::io::Write::write_all(file, &bytes)?))?;
     }
-    drop(file);
 
     let compressed_bytes = std::fs::metadata(output)?.len();
     let saved_bytes = original_bytes as i64 - compressed_bytes as i64;
