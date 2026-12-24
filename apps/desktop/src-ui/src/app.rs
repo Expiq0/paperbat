@@ -16,11 +16,11 @@ use wasm_bindgen::prelude::*;
 const RECENT_STORAGE_KEY: &str = "paperbat.recent.v1";
 const THEME_STORAGE_KEY: &str = "paperbat.theme.v1";
 fn normalize_path_key(path: &str) -> String {
-    let p = path.trim().replace('/', "\\");
-    if cfg!(windows) || (p.len() >= 2 && p.as_bytes()[1] == b':') {
-        p.to_ascii_lowercase()
+    let trimmed = path.trim();
+    if trimmed.len() >= 2 && trimmed.as_bytes()[1] == b':' {
+        trimmed.replace('/', "\\").to_ascii_lowercase()
     } else {
-        p
+        trimmed.to_string()
     }
 }
 
@@ -279,6 +279,11 @@ pub fn App() -> impl IntoView {
     let (palette_open, set_palette_open) = signal(false);
     let (palette_query, set_palette_query) = signal(String::new());
     let (drag_hover, set_drag_hover) = signal(false);
+    let (pending_close_tab, set_pending_close_tab) = signal::<Option<String>>(None);
+    let (pending_unlock, set_pending_unlock) = signal::<Option<(String, Option<String>)>>(None);
+    let (unlock_password, set_unlock_password) = signal(String::new());
+    let (unlock_error, set_unlock_error) = signal::<Option<String>>(None);
+    let (unlock_busy, set_unlock_busy) = signal(false);
     let (recoverable_session, set_recoverable_session) =
         signal::<Vec<SavedSessionTab>>(load_saved_session());
     let (status, set_status) = signal(StatusMsg {
@@ -425,10 +430,20 @@ pub fn App() -> impl IntoView {
                     });
                 }
                 Err(err) => {
-                    set_status.set(StatusMsg {
-                        kind: StatusKind::Err,
-                        text: err,
-                    });
+                    if err == "PASSWORD_REQUIRED" {
+                        set_unlock_password.set(String::new());
+                        set_unlock_error.set(None);
+                        set_pending_unlock.set(Some((path, initial_tool)));
+                        set_status.set(StatusMsg {
+                            kind: StatusKind::Idle,
+                            text: i18n.t("dialog.unlock.status", "Password required to open PDF"),
+                        });
+                    } else {
+                        set_status.set(StatusMsg {
+                            kind: StatusKind::Err,
+                            text: err,
+                        });
+                    }
                 }
             }
         });
@@ -689,7 +704,7 @@ pub fn App() -> impl IntoView {
         });
     });
 
-    let close_tab = move |id: String| {
+    let force_close_tab = move |id: String| {
         set_tabs.update(|list| list.retain(|t| t.id != id));
         if active_tab_id.get_untracked() == id {
             let fallback = tabs.with_untracked(|list| {
@@ -702,6 +717,85 @@ pub fn App() -> impl IntoView {
         if tabs.with_untracked(|l| l.is_empty()) {
             storage_remove(SESSION_STORAGE_KEY);
         }
+    };
+
+    let close_tab = move |id: String| {
+        let is_dirty = tabs.with_untracked(|list| list.iter().any(|t| t.id == id && t.dirty));
+        if is_dirty {
+            set_pending_close_tab.set(Some(id));
+        } else {
+            force_close_tab(id);
+        }
+    };
+
+    let save_and_close_tab = move |id: String| {
+        let pair = tabs.with_untracked(|list| {
+            list.iter().find(|t| t.id == id).map(|t| {
+                (
+                    t.meta.file_path.clone(),
+                    t.original_path.clone(),
+                    t.meta.file_name.clone(),
+                )
+            })
+        });
+        let Some((working, orig, name)) = pair else {
+            set_pending_close_tab.set(None);
+            force_close_tab(id);
+            return;
+        };
+        wasm_bindgen_futures::spawn_local(async move {
+            match tauri_api::copy_file(&working, &orig).await {
+                Ok(()) => {
+                    set_pending_close_tab.set(None);
+                    force_close_tab(id);
+                    set_status.set(StatusMsg {
+                        kind: StatusKind::Ok,
+                        text: format!("Saved {name}"),
+                    });
+                }
+                Err(err) => {
+                    set_pending_close_tab.set(None);
+                    set_status.set(StatusMsg {
+                        kind: StatusKind::Err,
+                        text: err,
+                    });
+                }
+            }
+        });
+    };
+
+    let submit_unlock = move || {
+        let Some((orig_path, tool)) = pending_unlock.get_untracked() else {
+            return;
+        };
+        let pw = unlock_password.get_untracked();
+        if pw.is_empty() || unlock_busy.get_untracked() {
+            return;
+        }
+        set_unlock_busy.set(true);
+        set_unlock_error.set(None);
+        wasm_bindgen_futures::spawn_local(async move {
+            let res = match tauri_api::create_temp_output("unlocked").await {
+                Ok(tmp) => tauri_api::unlock_pdf(&orig_path, &pw, &tmp)
+                    .await
+                    .map(|()| tmp),
+                Err(e) => Err(e),
+            };
+            match res {
+                Ok(tmp_path) => {
+                    set_unlock_busy.set(false);
+                    set_unlock_password.set(String::new());
+                    set_pending_unlock.set(None);
+                    open_path_with_tool(tmp_path, tool);
+                }
+                Err(_) => {
+                    set_unlock_busy.set(false);
+                    set_unlock_error.set(Some(
+                        i18n.t("dialog.unlock.wrong", "Incorrect password. Please try again."),
+                    ));
+                }
+            }
+        });
     };
 
     Effect::new(move |_| {
@@ -831,6 +925,11 @@ pub fn App() -> impl IntoView {
                             e.prevent_default();
                             close_tab(cur);
                         }
+                    } else if ctrl && key.eq_ignore_ascii_case("q") {
+                        e.prevent_default();
+                        wasm_bindgen_futures::spawn_local(async {
+                            let _ = tauri_api::quit_app().await;
+                        });
                     } else if !in_input && key == "?" {
                         e.prevent_default();
                         set_shortcuts_open.update(|v| *v = !*v);
@@ -879,6 +978,7 @@ pub fn App() -> impl IntoView {
             "home" => set_active_tab_id.set("home".to_string()),
             "combine" => combine_files_cb.run(()),
             "images_to_pdf" => images_to_pdf_cb.run(()),
+            "create_template" => set_active_tab_id.set("home".to_string()),
             "load_lang" => {
                 if let Some(el) = locale_input_ref.get_untracked() {
                     el.set_value("");
@@ -1269,7 +1369,7 @@ pub fn App() -> impl IntoView {
                     {move || status.get().text}
                 </span>
                 <span>
-                    "Paperbat 1.1.3 · "
+                    {concat!("Paperbat ", env!("CARGO_PKG_VERSION"), " · ")}
                     <kbd>"Ctrl+K"</kbd>" "{move || i18n.t("status.palette", "Command Palette")}" · "
                     <kbd>"?"</kbd>" "{move || i18n.t("status.shortcuts", "Shortcuts")}
                 </span>
@@ -1372,6 +1472,99 @@ pub fn App() -> impl IntoView {
                             <div><kbd>"F4"</kbd>" / "<kbd>"F8"</kbd>" "{move || i18n.t("shortcuts.sidebars", "Toggle Sidebars")}</div>
                             <div><kbd>"Ctrl+W"</kbd>" / "<kbd>"?"</kbd>" "{move || i18n.t("shortcuts.close_help", "Close Tab / Help")}</div>
                         </div>
+                    </div>
+                </div>
+            </Show>
+
+            // Unsaved Tab Close Confirmation Modal
+            <Show when=move || pending_close_tab.with(Option::is_some)>
+                <div class="modal-backdrop" on:click=move |_| set_pending_close_tab.set(None)>
+                    <div class="modal" style="max-width:440px;width:92%" on:click=move |e| e.stop_propagation()>
+                        <div class="modal-header">
+                            <h3>{move || i18n.t("dialog.unsaved.title", "Unsaved Changes")}</h3>
+                            <button type="button" class="mini-btn" on:click=move |_| set_pending_close_tab.set(None)>
+                                {svg_icon(IC_X, 15, "currentColor")}
+                            </button>
+                        </div>
+                        <p style="font-size:13px;color:var(--text-muted);line-height:1.45">
+                            {move || i18n.t("dialog.unsaved.body", "This document has unsaved edits. Save before closing?")}
+                        </p>
+                        <div class="modal-actions">
+                            <button type="button" class="btn" on:click=move |_| set_pending_close_tab.set(None)>
+                                {move || i18n.t("common.cancel", "Cancel")}
+                            </button>
+                            <button
+                                type="button"
+                                class="btn btn-danger"
+                                on:click=move |_| {
+                                    if let Some(id) = pending_close_tab.get_untracked() {
+                                        set_pending_close_tab.set(None);
+                                        force_close_tab(id);
+                                    }
+                                }
+                            >
+                                {move || i18n.t("dialog.unsaved.discard", "Discard Changes")}
+                            </button>
+                            <button
+                                type="button"
+                                class="btn btn-primary"
+                                on:click=move |_| {
+                                    if let Some(id) = pending_close_tab.get_untracked() {
+                                        save_and_close_tab(id);
+                                    }
+                                }
+                            >
+                                {move || i18n.t("dialog.unsaved.save_close", "Save & Close")}
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            </Show>
+
+            // Encrypted PDF Password Prompt Modal
+            <Show when=move || pending_unlock.with(Option::is_some)>
+                <div class="modal-backdrop" on:click=move |_| set_pending_unlock.set(None)>
+                    <div class="modal" style="max-width:420px;width:92%" on:click=move |e| e.stop_propagation()>
+                        <div class="modal-header">
+                            <h3>{move || i18n.t("dialog.unlock.title", "Password Required")}</h3>
+                            <button type="button" class="mini-btn" on:click=move |_| set_pending_unlock.set(None)>
+                                {svg_icon(IC_X, 15, "currentColor")}
+                            </button>
+                        </div>
+                        <p style="font-size:13px;color:var(--text-muted);line-height:1.45">
+                            {move || i18n.t("dialog.unlock.body", "This PDF is encrypted. Enter its password to open it.")}
+                        </p>
+                        <form
+                            on:submit=move |ev: leptos::ev::SubmitEvent| {
+                                ev.prevent_default();
+                                submit_unlock();
+                            }
+                            style="display:flex;flex-direction:column;gap:10px;margin-top:8px"
+                        >
+                            <input
+                                type="password"
+                                class="input"
+                                autofocus=true
+                                placeholder=move || i18n.t("studio.password_ph", "Enter password…")
+                                prop:value=move || unlock_password.get()
+                                on:input=move |ev| set_unlock_password.set(event_target_value(&ev))
+                            />
+                            {move || unlock_error.get().map(|err| view! {
+                                <div style="font-size:12px;color:var(--danger)">{err}</div>
+                            })}
+                            <div class="modal-actions">
+                                <button type="button" class="btn" on:click=move |_| set_pending_unlock.set(None)>
+                                    {move || i18n.t("common.cancel", "Cancel")}
+                                </button>
+                                <button
+                                    type="submit"
+                                    class="btn btn-primary"
+                                    disabled=move || unlock_busy.get() || unlock_password.get().is_empty()
+                                >
+                                    {move || i18n.t("dialog.unlock.open", "Unlock & Open")}
+                                </button>
+                            </div>
+                        </form>
                     </div>
                 </div>
             </Show>

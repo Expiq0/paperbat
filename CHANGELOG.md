@@ -2,6 +2,16 @@
 
 All notable changes to Paperbat are documented in this file.
 
+## 1.1.4
+
+### Security Fix, Issue #14, Linux `.deb`, Lazy Localization & Render Cache
+- **Security — True Redaction Scrubbing (`crates/pdf-core/src/redact.rs`)**: Fixed redaction leaving recoverable text, orphaned content streams, shared images, nested Form XObjects, form field values/popups, and accessibility text copies in saved PDFs. Also fixed inherited page attributes (`/MediaBox`, `/CropBox`, `/Rotate`, `/Resources`), WinAnsi accented encoding, rotated/cropped placement, custom checkbox on-states, and CMYK/custom-`/Decode` image compression (ported from `joaquin98gv/paperbat`, with 20 new tests). Users on v1.1.2–v1.1.3 should re-redact sensitive files with v1.1.4.
+- **File Opening & Tab Lifecycle (#14)**: Fixed Explorer double-click / "Open with" dropping events (`open-pdf-file` vs `open-file`), buffered cold-start/single-instance file opens until the UI registers listeners, handled quoted / `file://` / relative paths cross-platform, and prevented `DocumentStudio` from tearing down when switching or opening a second tab.
+- **Lazy-Loaded JSON Localization (18 Languages, #13)**: Replaced hardcoded strings with flat JSON packs under `apps/desktop/src-ui/locales/` (`en`, `fr`, `es`, `de`, `id`, `pt`, `it`, `nl`, `pl`, `ru`, `uk`, `tr`, `vi`, `ja`, `ko`, `zh`, `hi`, `ar` with RTL support). Only the active locale loads into memory (~7 KB gzip on average), plus offline custom `.json` pack import via the language selector, Menu, or Command Palette.
+- **Linux `.deb` Packaging & Tray Safety**: Added `bundle.linux.deb` config in `tauri.conf.json` and a `build-desktop-linux` job in `.github/workflows/release.yml` (`ubuntu-24.04`, `--bundles deb`). Made tray icon creation non-fatal on Linux, stopped hiding windows to tray when no tray host is present, and wired `Ctrl+Q`.
+- **Render Cache & Encrypted PDF Prompt**: Added thread-safe `PdfRenderCache` (LRU parsed PDF docs + rendered page PNGs, invalidated by file size/mtime) in `pdf-core` and managed it in Tauri state. Added `PdfError::PasswordRequired` and an in-app password prompt when opening encrypted PDFs.
+- **Bug Fixes**: Wired all previously unhandled All Tools entries (`highlight`, `split`, `insert_blank`, `export_docx`, `export_md`, `export_html`, `export_images`, `create_template`, `insert_image`, `compare`, `sanitize`, `text`); added `@media print` CSS for clean printing; added unsaved-changes confirmation when closing dirty tabs; fixed inherited `/Rotate` in `inspect_pdf` and Unicode case-expansion byte offsets in `search_text`; replaced hardcoded footer version with `env!("CARGO_PKG_VERSION")`.
+
 ## 1.1.3
 
 ### Direct PDF Text Selection, Open Word (.docx) Files, Resizable Sidebars & UI Polish

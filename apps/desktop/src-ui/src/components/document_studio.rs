@@ -23,11 +23,13 @@ enum StudioToolId {
     Organize,
     Burst,
     Comment,
+    Highlight,
     Draw,
     Sign,
     Forms,
     Compress,
     Crop,
+    InsertBlank,
     Bates,
     Watermark,
     Stamp,
@@ -45,19 +47,23 @@ impl StudioToolId {
     fn from_name(name: &str) -> Option<Self> {
         match name {
             "summary" => Some(Self::Summary),
-            "export" => Some(Self::Export),
+            "export" | "export_docx" | "export_md" | "export_html" | "export_images" => {
+                Some(Self::Export)
+            }
             "edit" => Some(Self::Edit),
             "add_text" => Some(Self::AddText),
             "insert_image" => Some(Self::InsertImage),
             "combine" => Some(Self::Combine),
             "organize" => Some(Self::Organize),
-            "burst" => Some(Self::Burst),
+            "burst" | "split" => Some(Self::Burst),
             "comment" => Some(Self::Comment),
+            "highlight" => Some(Self::Highlight),
             "draw" => Some(Self::Draw),
             "sign" => Some(Self::Sign),
             "forms" => Some(Self::Forms),
             "compress" => Some(Self::Compress),
             "crop" => Some(Self::Crop),
+            "insert_blank" => Some(Self::InsertBlank),
             "bates" => Some(Self::Bates),
             "watermark" => Some(Self::Watermark),
             "stamp" => Some(Self::Stamp),
@@ -604,6 +610,108 @@ pub fn DocumentStudio(
                             y: 0.12,
                             width: 0.28,
                             height: 0.075,
+                        });
+                    }
+                    StudioToolId::Export => match tool_name {
+                        "export_md" => set_export_format.set("md".to_string()),
+                        "export_html" => set_export_format.set("html".to_string()),
+                        "export_images" => set_export_format.set("png".to_string()),
+                        _ => set_export_format.set("docx".to_string()),
+                    },
+                    StudioToolId::Highlight => {
+                        set_quick_mode.set(QuickMode::Highlight);
+                        set_overlay_rect.set(NormalizedRect {
+                            x: 0.14,
+                            y: 0.30,
+                            width: 0.34,
+                            height: 0.05,
+                        });
+                    }
+                    StudioToolId::InsertBlank => {
+                        let path = current.meta.file_path.clone();
+                        let after = current_source_page.get_untracked();
+                        set_busy.set(true);
+                        wasm_bindgen_futures::spawn_local(async move {
+                            match tauri_api::create_temp_output("blank").await {
+                                Ok(out) => match tauri_api::insert_blank_page(&path, after, &out).await {
+                                    Ok(_) => on_apply_edit.run((
+                                        out,
+                                        format!("Inserted blank A4 page after page {after}"),
+                                    )),
+                                    Err(err) => on_status.run((StatusKind::Err, err)),
+                                },
+                                Err(err) => on_status.run((StatusKind::Err, err)),
+                            }
+                            set_busy.try_set(false);
+                        });
+                    }
+                    StudioToolId::InsertImage => {
+                        wasm_bindgen_futures::spawn_local(async move {
+                            let Some(img_path) = tauri_api::pick_single_image().await else {
+                                return;
+                            };
+                            set_pending_insert_image.try_set(Some(img_path));
+                            set_overlay_rect.try_set(NormalizedRect {
+                                x: 0.25,
+                                y: 0.25,
+                                width: 0.35,
+                                height: 0.25,
+                            });
+                            set_quick_mode.try_set(QuickMode::InsertImage);
+                        });
+                    }
+                    StudioToolId::Compare => {
+                        let path = current.meta.file_path.clone();
+                        let page = current_source_page.get_untracked();
+                        wasm_bindgen_futures::spawn_local(async move {
+                            let Some(other) = tauri_api::pick_open_pdf().await else {
+                                return;
+                            };
+                            set_busy.try_set(true);
+                            match tauri_api::compare_pdfs(&path, &other, page).await {
+                                Ok(rep) => {
+                                    let msg = format!(
+                                        "Compared page {}: {:.2}% visual change.",
+                                        rep.page_number, rep.diff_pixel_percent
+                                    );
+                                    set_compare_report.try_set(Some(rep));
+                                    on_status.run((StatusKind::Ok, msg));
+                                }
+                                Err(err) => on_status.run((StatusKind::Err, err)),
+                            }
+                            set_busy.try_set(false);
+                        });
+                    }
+                    StudioToolId::Sanitize => {
+                        let path = current.meta.file_path.clone();
+                        set_busy.set(true);
+                        wasm_bindgen_futures::spawn_local(async move {
+                            match tauri_api::create_temp_output("sanitize").await {
+                                Ok(out) => match tauri_api::sanitize_metadata(&path, &out).await {
+                                    Ok(_) => on_apply_edit
+                                        .run((out, "Sanitized hidden metadata".to_string())),
+                                    Err(err) => on_status.run((StatusKind::Err, err)),
+                                },
+                                Err(err) => on_status.run((StatusKind::Err, err)),
+                            }
+                            set_busy.try_set(false);
+                        });
+                    }
+                    StudioToolId::Text => {
+                        let path = current.meta.file_path.clone();
+                        set_busy.set(true);
+                        wasm_bindgen_futures::spawn_local(async move {
+                            match tauri_api::extract_text(&path, None).await {
+                                Ok(text) => {
+                                    let len = text.len();
+                                    set_extracted_text.try_set(Some(text));
+                                    set_right_tab.try_set(Some(RightDrawerTab::Text));
+                                    on_status
+                                        .run((StatusKind::Ok, format!("Extracted {len} characters.")));
+                                }
+                                Err(err) => on_status.run((StatusKind::Err, err)),
+                            }
+                            set_busy.try_set(false);
                         });
                     }
                     StudioToolId::Forms => set_right_tab.set(Some(RightDrawerTab::Forms)),

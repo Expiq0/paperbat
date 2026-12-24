@@ -2984,3 +2984,60 @@ kbd,
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+/* ================= PRINT ================= */
+@media print {
+  @page {
+    margin: 0;
+  }
+
+  html,
+  body,
+  .app-shell,
+  .studio-body,
+  .canvas-area,
+  .viewer-scroll {
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    display: block !important;
+  }
+
+  .chrome-bar,
+  .studio-subbar,
+  .all-tools-drawer,
+  .right-drawer,
+  .right-rail,
+  .sidebar-resizer,
+  .floating-quick-bar,
+  .active-mode-banner,
+  .bottom-pill,
+  .status-bar,
+  .dropzone-overlay,
+  .modal-backdrop,
+  .organize-overlay,
+  .pdf-text-layer,
+  .edit-bbox,
+  .inline-edit-popover,
+  .overlay-box {
+    display: none !important;
+  }
+
+  .page-stage {
+    box-shadow: none !important;
+    margin: 0 !important;
+    transform: none !important;
+    width: 100% !important;
+  }
+
+  .page-img {
+    display: block !important;
+    width: 100% !important;
+    height: auto !important;
+    filter: none !important;
+    transform: none !important;
+  }
+}

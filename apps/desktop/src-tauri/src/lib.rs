@@ -4,16 +4,17 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use pdf_core::{
     BookmarkItem, CompressOptions, CompressPreset, CompressionReport, CropMargins, FormFieldInfo,
     HeaderFooterConfig, ImageExportFormat, NormPoint, NormalizedRect, PageEditableContent,
-    PageTransform, PdfMetadata, PdfSummary, PreflightReport, RgbColor, SearchHit, TemplateKind,
-    add_freehand_ink, add_header_footer_bates, add_highlight_rect, add_redact_rect, add_stamp,
-    add_sticky_note, add_text_annotation, add_watermark, burst_pdf, compare_pdfs, compress_pdf,
-    create_sample_pdf, create_template_pdf, crop_pages, delete_pdf_image, docx_to_pdf,
-    edit_text_block_in_place, export_pages_to_images, export_to_docx, export_to_html,
-    export_to_markdown, extract_text, fill_form_fields, find_and_replace_text, images_to_pdf,
-    insert_blank_page, insert_image_on_page, inspect_page_elements, inspect_pdf, list_bookmarks,
-    list_form_fields, merge_pdfs, parse_page_ranges, preflight_audit, protect_pdf, render_page_png,
-    reorder_and_transform, replace_pdf_image, sanitize_metadata, search_text, split_pdf,
-    stamp_signature_png, summarize_pdf, unlock_pdf, update_metadata,
+    PageTransform, PdfError, PdfMetadata, PdfRenderCache, PdfSummary, PreflightReport, RgbColor,
+    SearchHit, TemplateKind, add_freehand_ink, add_header_footer_bates, add_highlight_rect,
+    add_redact_rect, add_stamp, add_sticky_note, add_text_annotation, add_watermark, burst_pdf,
+    compare_pdfs, compress_pdf, create_sample_pdf, create_template_pdf, crop_pages,
+    delete_pdf_image, docx_to_pdf, edit_text_block_in_place, export_pages_to_images,
+    export_to_docx, export_to_html, export_to_markdown, extract_text, fill_form_fields,
+    find_and_replace_text, images_to_pdf, insert_blank_page, insert_image_on_page,
+    inspect_page_elements, inspect_pdf, list_bookmarks, list_form_fields, merge_pdfs,
+    parse_page_ranges, preflight_audit, protect_pdf, reorder_and_transform, replace_pdf_image,
+    requires_password, sanitize_metadata, search_text, split_pdf, stamp_signature_png,
+    summarize_pdf, unlock_pdf, update_metadata,
 };
 use serde::Serialize;
 use std::collections::HashMap;
@@ -28,6 +29,7 @@ use tauri::{
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 static FRONTEND_READY: AtomicBool = AtomicBool::new(false);
+static TRAY_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 struct StartupFiles(Mutex<Vec<String>>);
 
@@ -71,8 +73,14 @@ fn extract_pdf_args(args: &[String], base_dir: Option<&std::path::Path>) -> Vec<
             if trimmed.is_empty() || trimmed.starts_with('-') {
                 return None;
             }
-            let normalized = if let Some(rest) = trimmed.strip_prefix("file:///") {
-                percent_decode(rest).replace('/', std::path::MAIN_SEPARATOR_STR)
+            let normalized = if cfg!(windows) {
+                if let Some(rest) = trimmed.strip_prefix("file:///") {
+                    percent_decode(rest).replace('/', std::path::MAIN_SEPARATOR_STR)
+                } else {
+                    trimmed.to_string()
+                }
+            } else if let Some(rest) = trimmed.strip_prefix("file://") {
+                percent_decode(rest)
             } else {
                 trimmed.to_string()
             };
@@ -242,16 +250,31 @@ async fn cmd_copy_file(from: String, to: String) -> Result<(), String> {
 
 #[tauri::command]
 async fn cmd_inspect_pdf(path: String) -> Result<PdfMetadata, String> {
-    tauri::async_runtime::spawn_blocking(move || inspect_pdf(&PathBuf::from(path)))
-        .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| e.to_string())
+    tauri::async_runtime::spawn_blocking(move || {
+        let pb = PathBuf::from(path);
+        if requires_password(&pb)? {
+            return Err(PdfError::PasswordRequired);
+        }
+        inspect_pdf(&pb)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| match e {
+        PdfError::PasswordRequired => "PASSWORD_REQUIRED".to_string(),
+        other => other.to_string(),
+    })
 }
 
 #[tauri::command]
-async fn cmd_render_page(path: String, page: u32, scale: f32) -> Result<RenderedPageDto, String> {
+async fn cmd_render_page(
+    cache: tauri::State<'_, PdfRenderCache>,
+    path: String,
+    page: u32,
+    scale: f32,
+) -> Result<RenderedPageDto, String> {
+    let cache = cache.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let rendered = render_page_png(&PathBuf::from(path), page, scale)?;
+        let rendered = cache.render_page_png(&PathBuf::from(path), page, scale)?;
         let data_url = format!(
             "data:image/png;base64,{}",
             STANDARD.encode(&rendered.png_bytes)
@@ -963,6 +986,7 @@ pub fn run() {
 
     tauri::Builder::default()
         .manage(StartupFiles(Mutex::new(initial_pdfs)))
+        .manage(PdfRenderCache::new())
         .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
             show_main_window(app);
             let files = extract_pdf_args(&argv, Some(std::path::Path::new(&cwd)));
@@ -1042,15 +1066,19 @@ pub fn run() {
             } else if let Some(icon) = app.default_window_icon() {
                 tray_builder = tray_builder.icon(icon.clone());
             }
-            let _tray = tray_builder.build(app)?;
+            if tray_builder.build(app).is_ok() {
+                TRAY_ACTIVE.store(true, Ordering::SeqCst);
+            }
             Ok(())
         })
         .on_window_event(|window, event| {
-            // Keep Paperbat lingering cleanly in the Windows System Tray for instant reopen
-            // (User can fully exit via Tray -> Quit Paperbat or Ctrl+Q)
             if let WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                let _ = window.hide();
+                if cfg!(target_os = "windows") && TRAY_ACTIVE.load(Ordering::SeqCst) {
+                    api.prevent_close();
+                    let _ = window.hide();
+                } else {
+                    cleanup_session_temp();
+                }
             }
         })
         .invoke_handler(tauri::generate_handler![
