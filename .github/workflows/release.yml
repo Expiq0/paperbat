@@ -48,7 +48,7 @@ jobs:
           else
             tar -czf "assets/${name}.tar.gz" -C stage .
           fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: cli-${{ matrix.target }}
           path: assets/*
@@ -82,7 +82,7 @@ jobs:
           Copy-Item "target\release\bundle\nsis\*.exe" assets\
           Copy-Item "target\release\bundle\msi\*.msi" assets\
           Copy-Item "target\release\paperbat-desktop.exe" "assets\Paperbat-Portable.exe"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: desktop-windows
           path: assets/*
