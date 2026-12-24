@@ -1,3 +1,4 @@
+use crate::i18n::use_i18n;
 use crate::icons::*;
 use crate::types::OrganizeGridItem;
 use leptos::prelude::*;
@@ -18,6 +19,7 @@ pub fn OrganizeGridView(
     on_save: Callback<()>,
     on_close: Callback<()>,
 ) -> impl IntoView {
+    let i18n = use_i18n();
     let (selected_ids, set_selected_ids) = signal::<HashSet<String>>(HashSet::new());
     let (last_clicked_index, set_last_clicked_index) = signal::<Option<usize>>(None);
     let (drag_index, set_drag_index) = signal::<Option<usize>>(None);
@@ -226,16 +228,16 @@ pub fn OrganizeGridView(
             <header class="organize-topbar">
                 <div class="organize-topbar-left">
                     {svg_icon(IC_GRID, 18, "var(--blue)")}
-                    <h2>"Organize Pages"</h2>
+                    <h2>{move || i18n.t("org.title", "Organize Pages")}</h2>
                     <span class="organize-badge">
                         {move || {
                             let len = pages.get().len();
-                            format!("{len} page{}", if len == 1 { "" } else { "s" })
+                            i18n.tf("org.page_count", "{count} page(s)", &[("count", &len.to_string())])
                         }}
                     </span>
                     <Show when=move || { selected_count.get() > 0 }>
                         <span class="organize-badge accent">
-                            {move || format!("{} selected", selected_count.get())}
+                            {move || i18n.tf("org.selected_count", "{count} selected", &[("count", &selected_count.get().to_string())])}
                         </span>
                     </Show>
                 </div>
@@ -248,17 +250,17 @@ pub fn OrganizeGridView(
                         on:click=move |_| on_save.run(())
                     >
                         {svg_icon(IC_SAVE, 14, "currentColor")}
-                        <span>"Save Organized PDF"</span>
+                        <span>{move || i18n.t("org.save", "Save Organized PDF")}</span>
                     </button>
                     <button
                         type="button"
                         class="btn"
                         disabled=move || busy.get()
                         on:click=move |_| on_close.run(())
-                        title="Close Organize Pages (Esc)"
+                        title=move || i18n.t("org.close_title", "Close Organize Pages (Esc)")
                     >
                         {svg_icon(IC_X, 14, "currentColor")}
-                        <span>"Close"</span>
+                        <span>{move || i18n.t("common.close", "Close")}</span>
                     </button>
                 </div>
             </header>
@@ -284,12 +286,12 @@ pub fn OrganizeGridView(
                             if all_selected {
                                 view! {
                                     {svg_icon(IC_X, 13, "currentColor")}
-                                    <span>"Clear"</span>
+                                    <span>{move || i18n.t("org.clear", "Clear")}</span>
                                 }.into_any()
                             } else {
                                 view! {
                                     {svg_icon(IC_CHECK, 13, "currentColor")}
-                                    <span>"Select All"</span>
+                                    <span>{move || i18n.t("org.select_all", "Select All")}</span>
                                 }.into_any()
                             }
                         }}
@@ -301,7 +303,7 @@ pub fn OrganizeGridView(
                         disabled=move || busy.get()
                         on:click=move |_| select_parity(true)
                     >
-                        "Odd"
+                        {move || i18n.t("org.odd", "Odd")}
                     </button>
                     <button
                         type="button"
@@ -309,7 +311,7 @@ pub fn OrganizeGridView(
                         disabled=move || busy.get()
                         on:click=move |_| select_parity(false)
                     >
-                        "Even"
+                        {move || i18n.t("org.even", "Even")}
                     </button>
 
                     <div class="organize-divider" />
@@ -319,40 +321,40 @@ pub fn OrganizeGridView(
                         class="btn btn-sm btn-square"
                         disabled=move || busy.get() || selected_count.get() == 0
                         on:click=move |_| rotate_selected(-90)
-                        title="Rotate selected 90° counter-clockwise"
+                        title=move || i18n.t("org.rotate_left_title", "Rotate selected 90° counter-clockwise")
                     >
                         {svg_icon(IC_ROTATE_CCW, 13, "currentColor")}
-                        <span>"Rotate Left"</span>
+                        <span>{move || i18n.t("org.rotate_left", "Rotate Left")}</span>
                     </button>
                     <button
                         type="button"
                         class="btn btn-sm btn-square"
                         disabled=move || busy.get() || selected_count.get() == 0
                         on:click=move |_| rotate_selected(90)
-                        title="Rotate selected 90° clockwise"
+                        title=move || i18n.t("org.rotate_right_title", "Rotate selected 90° clockwise")
                     >
                         {svg_icon(IC_ROTATE_CW, 13, "currentColor")}
-                        <span>"Rotate Right"</span>
+                        <span>{move || i18n.t("org.rotate_right", "Rotate Right")}</span>
                     </button>
                     <button
                         type="button"
                         class="btn btn-sm btn-square"
                         disabled=move || busy.get() || selected_count.get() == 0
                         on:click=duplicate_selected
-                        title="Duplicate selected pages"
+                        title=move || i18n.t("org.duplicate_title", "Duplicate selected pages")
                     >
                         {svg_icon(IC_COPY, 13, "currentColor")}
-                        <span>"Duplicate"</span>
+                        <span>{move || i18n.t("org.duplicate", "Duplicate")}</span>
                     </button>
                     <button
                         type="button"
                         class="btn btn-sm btn-square"
                         disabled=move || busy.get() || selected_count.get() == 0
                         on:click=extract_selected_action
-                        title="Extract selected pages to a new PDF"
+                        title=move || i18n.t("org.extract_title", "Extract selected pages to a new PDF")
                     >
                         {svg_icon(IC_EXPORT, 13, "currentColor")}
-                        <span>"Extract Selected"</span>
+                        <span>{move || i18n.t("org.extract", "Extract Selected")}</span>
                     </button>
                     <button
                         type="button"
@@ -361,14 +363,14 @@ pub fn OrganizeGridView(
                         on:click=delete_selected
                         title=move || {
                             if selected_count.get() > 0 && !can_delete_selected.get() {
-                                "At least 1 page must remain"
+                                i18n.t("org.keep_one", "At least 1 page must remain")
                             } else {
-                                "Delete selected pages"
+                                i18n.t("org.delete_title", "Delete selected pages")
                             }
                         }
                     >
                         {svg_icon(IC_TRASH, 13, "currentColor")}
-                        <span>"Delete"</span>
+                        <span>{move || i18n.t("common.delete", "Delete")}</span>
                     </button>
 
                     <div class="organize-divider" />
@@ -381,21 +383,21 @@ pub fn OrganizeGridView(
                             let len = pages.get_untracked().len() as u32;
                             on_insert_blank_after.run(len);
                         }
-                        title="Append a blank page at the end"
+                        title=move || i18n.t("org.add_blank_title", "Append a blank page at the end")
                     >
                         {svg_icon(IC_PLUS, 13, "currentColor")}
-                        <span>"Add Blank Page"</span>
+                        <span>{move || i18n.t("org.add_blank", "Add Blank Page")}</span>
                     </button>
                 </div>
 
                 <div class="organize-toolbar-group" style="font-size:12px;color:var(--text-muted)">
-                    <span>"Drag cards to reorder · Shift+Click to multi-select"</span>
+                    <span>{move || i18n.t("org.drag_hint", "Drag cards to reorder · Shift+Click to multi-select")}</span>
                     <div class="organize-divider" />
                     <label
                         for="org-thumb-size"
                         style="display:inline-flex;align-items:center;gap:6px;cursor:pointer"
                     >
-                        <span>"Zoom"</span>
+                        <span>{move || i18n.t("org.zoom", "Zoom")}</span>
                         <input
                             id="org-thumb-size"
                             type="range"

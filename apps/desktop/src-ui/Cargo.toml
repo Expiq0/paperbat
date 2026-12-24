@@ -39,6 +39,10 @@ web-sys = { version = "0.3", features = [
     "CssStyleDeclaration",
     "DomStringMap",
     "Navigator",
+    "Response",
+    "File",
+    "FileList",
+    "FileReader",
 ] }
 
 [profile.release]

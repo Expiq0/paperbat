@@ -1,3 +1,4 @@
+use crate::i18n::use_i18n;
 use crate::icons::*;
 use crate::tauri_api::{
     self, PdfMetadata, PdfSummary, SearchHit, format_bytes, storage_get, storage_set,
@@ -58,6 +59,7 @@ pub fn PdfSpacesView(
     on_open_pdf: Callback<String>,
     on_status: Callback<(StatusKind, String)>,
 ) -> impl IntoView {
+    let i18n = use_i18n();
     let initial = load_spaces();
     let initial_id = initial
         .first()
@@ -369,10 +371,10 @@ pub fn PdfSpacesView(
                 <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:14px">
                     <div>
                         <h1 style="font-size:22px;font-weight:750;color:#ffffff;letter-spacing:-0.02em">
-                            "PDF Spaces"
+                            {move || i18n.t("spaces.title", "PDF Spaces")}
                         </h1>
                         <p style="color:rgba(255,255,255,0.84);margin-top:5px;font-size:13px;max-width:620px;line-height:1.45">
-                            "Group multiple PDFs to search across documents, extract key points, or combine into one file."
+                            {move || i18n.t("spaces.subtitle", "Group multiple PDFs to search across documents, extract key points, or combine into one file.")}
                         </p>
                     </div>
                     <div style="display:flex;gap:8px;flex-wrap:wrap">
@@ -383,7 +385,7 @@ pub fn PdfSpacesView(
                             on:click=handle_add_files
                         >
                             {svg_icon(IC_FOLDER, 14, "currentColor")}
-                            <span>"Add PDFs to Space"</span>
+                            <span>{move || i18n.t("spaces.add_pdfs", "Add PDFs to Space")}</span>
                         </button>
                         <button
                             type="button"
@@ -393,7 +395,7 @@ pub fn PdfSpacesView(
                             style="background:rgba(255,255,255,0.14);border-color:rgba(255,255,255,0.28);color:#ffffff"
                         >
                             {svg_icon(IC_SPARKLES, 14, "currentColor")}
-                            <span>"Summarize All"</span>
+                            <span>{move || i18n.t("spaces.summarize_all", "Summarize All")}</span>
                         </button>
                         <button
                             type="button"
@@ -403,7 +405,7 @@ pub fn PdfSpacesView(
                             style="background:rgba(255,255,255,0.14);border-color:rgba(255,255,255,0.28);color:#ffffff"
                         >
                             {svg_icon(IC_LAYERS, 14, "currentColor")}
-                            <span>"Combine All"</span>
+                            <span>{move || i18n.t("spaces.combine_all", "Combine All")}</span>
                         </button>
                     </div>
                 </div>
@@ -463,7 +465,7 @@ pub fn PdfSpacesView(
                             class="input"
                             prop:value=move || new_space_name.get()
                             on:input=move |ev| set_new_space_name.set(event_target_value(&ev))
-                            placeholder="New space name…"
+                            placeholder=move || i18n.t("spaces.new_placeholder", "New space name…")
                             style="width:170px;background:rgba(16,12,18,0.65);border-color:rgba(255,255,255,0.24);color:#ffffff"
                         />
                         <button
@@ -473,7 +475,7 @@ pub fn PdfSpacesView(
                             style="background:rgba(255,255,255,0.14);border-color:rgba(255,255,255,0.28);color:#ffffff"
                         >
                             {svg_icon(IC_PLUS, 13, "currentColor")}
-                            <span>"New Space"</span>
+                            <span>{move || i18n.t("spaces.new_space", "New Space")}</span>
                         </button>
                     </form>
                 </div>
@@ -487,7 +489,7 @@ pub fn PdfSpacesView(
                         class="input"
                         prop:value=move || query.get()
                         on:input=move |ev| set_query.set(event_target_value(&ev))
-                        placeholder="Search a keyword across all PDFs in this Space…"
+                        placeholder=move || i18n.t("spaces.search_placeholder", "Search a keyword across all PDFs in this Space…")
                         style="background:rgba(16,12,18,0.72);border-color:rgba(255,255,255,0.24);color:#ffffff"
                     />
                     <button
@@ -496,7 +498,7 @@ pub fn PdfSpacesView(
                         disabled=move || busy.get() || active_files.get().is_empty() || query.get().trim().is_empty()
                     >
                         {svg_icon(IC_SEARCH, 14, "currentColor")}
-                        <span>"Search Space"</span>
+                        <span>{move || i18n.t("spaces.search_btn", "Search Space")}</span>
                     </button>
                 </form>
             </div>
@@ -512,7 +514,7 @@ pub fn PdfSpacesView(
                     </div>
                     <div>
                         <div class="spaces-stat-value">{move || stats.get().0}</div>
-                        <div class="spaces-stat-label">"Total Files"</div>
+                        <div class="spaces-stat-label">{move || i18n.t("spaces.stat_files", "Total Files")}</div>
                     </div>
                 </div>
 
@@ -525,7 +527,7 @@ pub fn PdfSpacesView(
                     </div>
                     <div>
                         <div class="spaces-stat-value">{move || stats.get().1}</div>
-                        <div class="spaces-stat-label">"Total Pages"</div>
+                        <div class="spaces-stat-label">{move || i18n.t("spaces.stat_pages", "Total Pages")}</div>
                     </div>
                 </div>
 
@@ -538,7 +540,7 @@ pub fn PdfSpacesView(
                     </div>
                     <div>
                         <div class="spaces-stat-value">{move || format_bytes(stats.get().2)}</div>
-                        <div class="spaces-stat-label">"Total Size"</div>
+                        <div class="spaces-stat-label">{move || i18n.t("spaces.stat_size", "Total Size")}</div>
                     </div>
                 </div>
 
@@ -556,7 +558,7 @@ pub fn PdfSpacesView(
                                 format!("{summarized} / {total}")
                             }}
                         </div>
-                        <div class="spaces-stat-label">"Summarized"</div>
+                        <div class="spaces-stat-label">{move || i18n.t("spaces.stat_summarized", "Summarized")}</div>
                     </div>
                 </div>
             </div>
@@ -565,14 +567,15 @@ pub fn PdfSpacesView(
                 <section class="home-panel" style="margin-top:16px">
                     <div class="home-panel-header">
                         <div>
-                            <h2>"Cross-File Search Results"</h2>
+                            <h2>{move || i18n.t("spaces.results_title", "Cross-File Search Results")}</h2>
                             <p class="home-panel-sub">
                                 {move || {
                                     let matched = cross_hits.get().len();
                                     let total = active_files.get().len();
-                                    format!(
-                                        "Matched in {matched} of {total} document{}",
-                                        if total == 1 { "" } else { "s" }
+                                    i18n.tf(
+                                        "spaces.results_sub",
+                                        "Matched in {matched} of {total} document(s)",
+                                        &[("matched", &matched.to_string()), ("total", &total.to_string())],
                                     )
                                 }}
                             </p>
@@ -582,7 +585,7 @@ pub fn PdfSpacesView(
                             class="btn btn-sm"
                             on:click=move |_| set_cross_hits.set(Vec::new())
                         >
-                            "Clear results"
+                            {move || i18n.t("spaces.clear_results", "Clear results")}
                         </button>
                     </div>
                     <div>
@@ -609,7 +612,7 @@ pub fn PdfSpacesView(
                                                     on:click=move |_| on_open_pdf.run(open_path.clone())
                                                 >
                                                     {svg_icon(IC_ARROW_RIGHT, 12, "currentColor")}
-                                                    <span>"Open"</span>
+                                                    <span>{move || i18n.t("common.open", "Open")}</span>
                                                 </button>
                                             </div>
                                             {res.hits
@@ -641,7 +644,11 @@ pub fn PdfSpacesView(
                         <h2>
                             {move || {
                                 let space = active_space.get();
-                                format!("Files in {} ({})", space.name, space.files.len())
+                                i18n.tf(
+                                    "spaces.files_in",
+                                    "Files in {name} ({count})",
+                                    &[("name", &space.name), ("count", &space.files.len().to_string())],
+                                )
                             }}
                         </h2>
                     </div>
@@ -661,7 +668,7 @@ pub fn PdfSpacesView(
                             }
                         >
                             {svg_icon(IC_TRASH, 13, "currentColor")}
-                            <span>"Clear Space"</span>
+                            <span>{move || i18n.t("spaces.clear_space", "Clear Space")}</span>
                         </button>
                     </Show>
                 </div>
@@ -675,10 +682,10 @@ pub fn PdfSpacesView(
                                     {svg_icon(IC_FOLDER, 22, "currentColor")}
                                 </div>
                                 <strong style="font-size:14px;color:var(--text)">
-                                    "Your PDF Space is empty"
+                                    {move || i18n.t("spaces.empty_title", "Your PDF Space is empty")}
                                 </strong>
                                 <p style="font-size:12.5px;max-width:380px;line-height:1.5">
-                                    "Add two or more PDFs to search across documents, extract key points, or merge them into one file."
+                                    {move || i18n.t("spaces.empty_desc", "Add two or more PDFs to search across documents, extract key points, or merge them into one file.")}
                                 </p>
                                 <button
                                     type="button"
@@ -687,7 +694,7 @@ pub fn PdfSpacesView(
                                     on:click=handle_add_files
                                 >
                                     {svg_icon(IC_FOLDER, 14, "currentColor")}
-                                    <span>"Add PDFs to Space"</span>
+                                    <span>{move || i18n.t("spaces.add_pdfs", "Add PDFs to Space")}</span>
                                 </button>
                             </div>
                         }

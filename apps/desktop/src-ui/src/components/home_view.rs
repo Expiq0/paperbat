@@ -1,4 +1,4 @@
-use crate::i18n::Lang;
+use crate::i18n::use_i18n;
 use crate::icons::*;
 use crate::tauri_api::{self, format_bytes};
 use crate::types::RecentFileEntry;
@@ -8,7 +8,9 @@ use wasm_bindgen::JsCast;
 #[derive(Clone, Copy)]
 struct TemplateDef {
     kind: &'static str,
+    title_key: &'static str,
     title: &'static str,
+    sub_key: &'static str,
     subtitle: &'static str,
     gradient: &'static str,
     accent: &'static str,
@@ -17,28 +19,36 @@ struct TemplateDef {
 const TEMPLATES: &[TemplateDef] = &[
     TemplateDef {
         kind: "invoice",
+        title_key: "tpl.invoice.title",
         title: "Invoice",
+        sub_key: "tpl.invoice.sub",
         subtitle: "Clean billing sheet",
         gradient: "linear-gradient(135deg, #be123c, #e11d48)",
         accent: "#e11d48",
     },
     TemplateDef {
         kind: "resume",
+        title_key: "tpl.resume.title",
         title: "Resume",
+        sub_key: "tpl.resume.sub",
         subtitle: "Modern engineer CV",
         gradient: "linear-gradient(135deg, #1d4ed8, #0284c7)",
         accent: "#1d4ed8",
     },
     TemplateDef {
         kind: "meeting_notes",
+        title_key: "tpl.meeting.title",
         title: "Meeting Notes",
+        sub_key: "tpl.meeting.sub",
         subtitle: "Agenda & actions",
         gradient: "linear-gradient(135deg, #047857, #10b981)",
         accent: "#059669",
     },
     TemplateDef {
         kind: "flyer",
+        title_key: "tpl.flyer.title",
         title: "Event Flyer",
+        sub_key: "tpl.flyer.sub",
         subtitle: "Bold announcement",
         gradient: "linear-gradient(135deg, #6d28d9, #a855f7)",
         accent: "#7c3aed",
@@ -174,7 +184,6 @@ enum ViewMode {
 
 #[component]
 pub fn HomeView(
-    lang: ReadSignal<Lang>,
     recent_files: ReadSignal<Vec<RecentFileEntry>>,
     on_open_file: Callback<()>,
     on_open_path: Callback<String>,
@@ -187,6 +196,7 @@ pub fn HomeView(
     on_create_template: Callback<String>,
     on_quick_action: Callback<String>,
 ) -> impl IntoView {
+    let i18n = use_i18n();
     let (nav, set_nav) = signal(HomeNav::Recent);
     let (search, set_search) = signal(String::new());
     let (view_mode, set_view_mode) = signal(ViewMode::List);
@@ -244,7 +254,7 @@ pub fn HomeView(
                         type="text"
                         prop:value=move || search.get()
                         on:input=move |ev| set_search.set(event_target_value(&ev))
-                        placeholder="Search recent files…"
+                        placeholder=move || i18n.t("home.search_recent", "Search recent files…")
                     />
                 </div>
 
@@ -255,7 +265,7 @@ pub fn HomeView(
                         on:click=move |_| set_nav.set(HomeNav::Recent)
                     >
                         {svg_icon(IC_CLOCK, 15, "currentColor")}
-                        <span>"Recent"</span>
+                        <span>{move || i18n.t("home.recent", "Recent")}</span>
                         <Show when=move || !recent_files.get().is_empty()>
                             <span class="nav-item-badge">{move || recent_files.get().len()}</span>
                         </Show>
@@ -267,7 +277,7 @@ pub fn HomeView(
                         on:click=move |_| set_nav.set(HomeNav::Starred)
                     >
                         {svg_icon(IC_STAR, 15, "currentColor")}
-                        <span>"Starred"</span>
+                        <span>{move || i18n.t("home.starred", "Starred")}</span>
                         <Show when=move || { starred_count.get() > 0 }>
                             <span class="nav-item-badge">{move || starred_count.get()}</span>
                         </Show>
@@ -279,7 +289,7 @@ pub fn HomeView(
                         on:click=move |_| on_open_spaces.run(())
                     >
                         {svg_icon(IC_LAYERS, 15, "currentColor")}
-                        <span>{move || lang.get().work_across_files()}</span>
+                        <span>{move || i18n.t("nav.spaces", "Work across files")}</span>
                     </button>
 
                     <button
@@ -288,12 +298,12 @@ pub fn HomeView(
                         on:click=move |_| on_open_all_tools.run(())
                     >
                         {svg_icon(IC_GRID, 15, "currentColor")}
-                        <span>{move || lang.get().all_tools()}</span>
+                        <span>{move || i18n.t("nav.all_tools", "All tools")}</span>
                         <span class="nav-item-badge">"34"</span>
                     </button>
                 </div>
 
-                <div class="nav-section-title">"Files"</div>
+                <div class="nav-section-title">{move || i18n.t("home.files_section", "Files")}</div>
                 <div>
                     <button
                         type="button"
@@ -301,7 +311,7 @@ pub fn HomeView(
                         on:click=move |_| on_open_file.run(())
                     >
                         {svg_icon(IC_FOLDER, 15, "currentColor")}
-                        <span>"My computer"</span>
+                        <span>{move || i18n.t("home.my_computer", "My computer")}</span>
                     </button>
                     <button
                         type="button"
@@ -309,7 +319,7 @@ pub fn HomeView(
                         on:click=move |_| on_images_to_pdf.run(())
                     >
                         {svg_icon(IC_IMAGE, 15, "currentColor")}
-                        <span>"Images to PDF"</span>
+                        <span>{move || i18n.t("home.images_to_pdf", "Images to PDF")}</span>
                     </button>
                     <button
                         type="button"
@@ -317,16 +327,17 @@ pub fn HomeView(
                         on:click=move |_| on_create_sample.run(())
                     >
                         {svg_icon(IC_SPARKLES, 15, "currentColor")}
-                        <span>"Sample PDF"</span>
+                        <span>{move || i18n.t("home.sample_pdf", "Sample PDF")}</span>
                     </button>
                 </div>
 
-                <div class="nav-section-title">"Templates"</div>
+                <div class="nav-section-title">{move || i18n.t("home.templates_section", "Templates")}</div>
                 <div>
                     {TEMPLATES
                         .iter()
                         .map(|tpl| {
                             let kind = tpl.kind;
+                            let title_key = tpl.title_key;
                             let title = tpl.title;
                             view! {
                                 <button
@@ -335,7 +346,7 @@ pub fn HomeView(
                                     on:click=move |_| on_create_template.run(kind.to_string())
                                 >
                                     {svg_icon(IC_FILE, 14, "currentColor")}
-                                    <span>{title}</span>
+                                    <span>{move || i18n.t(title_key, title)}</span>
                                 </button>
                             }
                         })
@@ -383,13 +394,13 @@ pub fn HomeView(
             <main class="home-main">
                 <div class="home-inner">
                 <section class="hero-banner">
-                    <h1 class="hero-title">{move || lang.get().hero_heading()}</h1>
+                    <h1 class="hero-title">{move || i18n.t("home.hero", "What would you like to work on today?")}</h1>
 
                     <div class="hero-cards">
                         <div class="hero-card">
                             <div>
-                                <h3>"PDF Spaces"</h3>
-                                <p>"Group multiple documents to search and summarize together."</p>
+                                <h3>{move || i18n.t("home.card_spaces.title", "PDF Spaces")}</h3>
+                                <p>{move || i18n.t("home.card_spaces.desc", "Group multiple documents to search and summarize together.")}</p>
                             </div>
                             <div class="hero-card-actions">
                                 <button
@@ -397,7 +408,7 @@ pub fn HomeView(
                                     class="btn btn-primary"
                                     on:click=move |_| on_open_spaces.run(())
                                 >
-                                    "Open Space"
+                                    {move || i18n.t("home.open_space", "Open Space")}
                                 </button>
                                 <button
                                     type="button"
@@ -405,15 +416,15 @@ pub fn HomeView(
                                     on:click=move |_| on_create_sample.run(())
                                 >
                                     {svg_icon(IC_SPARKLES, 13, "currentColor")}
-                                    <span>"Sample PDF"</span>
+                                    <span>{move || i18n.t("home.sample_pdf", "Sample PDF")}</span>
                                 </button>
                             </div>
                         </div>
 
                         <div class="hero-card">
                             <div>
-                                <h3>"Compress & Prepare"</h3>
-                                <p>"Optimize file size, add watermarks, headers, or Bates numbers."</p>
+                                <h3>{move || i18n.t("home.card_compress.title", "Compress & Prepare")}</h3>
+                                <p>{move || i18n.t("home.card_compress.desc", "Optimize file size, add watermarks, headers, or Bates numbers.")}</p>
                             </div>
                             <div class="hero-card-actions">
                                 <button
@@ -421,15 +432,15 @@ pub fn HomeView(
                                     class="btn"
                                     on:click=move |_| on_quick_action.run("compress".to_string())
                                 >
-                                    "Choose file"
+                                    {move || i18n.t("home.choose_file", "Choose file")}
                                 </button>
                             </div>
                         </div>
 
                         <div class="hero-card">
                             <div>
-                                <h3>"Edit, Sign & Redact"</h3>
-                                <p>"Edit text and images in place, sign, annotate, or permanently redact."</p>
+                                <h3>{move || i18n.t("home.card_edit.title", "Edit, Sign & Redact")}</h3>
+                                <p>{move || i18n.t("home.card_edit.desc", "Edit text and images in place, sign, annotate, or permanently redact.")}</p>
                             </div>
                             <div class="hero-card-actions">
                                 <button
@@ -437,7 +448,7 @@ pub fn HomeView(
                                     class="btn"
                                     on:click=move |_| on_quick_action.run("edit".to_string())
                                 >
-                                    "Choose file"
+                                    {move || i18n.t("home.choose_file", "Choose file")}
                                 </button>
                             </div>
                         </div>
@@ -448,13 +459,13 @@ pub fn HomeView(
                     <div class="home-left-col">
                         <section class="home-panel">
                             <div class="home-panel-header">
-                                <h2>{move || lang.get().suggested_tools()}</h2>
+                                <h2>{move || i18n.t("home.suggested_tools", "Suggested tools")}</h2>
                                 <button
                                     type="button"
                                     class="btn btn-sm"
                                     on:click=move |_| on_open_all_tools.run(())
                                 >
-                                    <span>{move || lang.get().all_tools()}</span>
+                                    <span>{move || i18n.t("nav.all_tools", "All tools")}</span>
                                     {svg_icon(IC_ARROW_RIGHT, 13, "currentColor")}
                                 </button>
                             </div>
@@ -468,7 +479,7 @@ pub fn HomeView(
                                     <div class="tile-icon" style="color:#fb7185">
                                         {svg_icon(IC_LAYERS, 20, "currentColor")}
                                     </div>
-                                    <span>"Combine files"</span>
+                                    <span>{move || i18n.t("home.tile_combine", "Combine files")}</span>
                                 </button>
 
                                 <button
@@ -479,7 +490,7 @@ pub fn HomeView(
                                     <div class="tile-icon" style="color:#f97316">
                                         {svg_icon(IC_COMPRESS, 20, "currentColor")}
                                     </div>
-                                    <span>"Compress a PDF"</span>
+                                    <span>{move || i18n.t("home.tile_compress", "Compress a PDF")}</span>
                                 </button>
 
                                 <button
@@ -490,7 +501,7 @@ pub fn HomeView(
                                     <div class="tile-icon" style="color:#f43f5e">
                                         {svg_icon(IC_EXPORT, 20, "currentColor")}
                                     </div>
-                                    <span>"Export PDF"</span>
+                                    <span>{move || i18n.t("home.tile_export", "Export PDF")}</span>
                                 </button>
 
                                 <button
@@ -501,7 +512,7 @@ pub fn HomeView(
                                     <div class="tile-icon" style="color:#a78bfa">
                                         {svg_icon(IC_PEN, 20, "currentColor")}
                                     </div>
-                                    <span>"Fill & Sign"</span>
+                                    <span>{move || i18n.t("home.tile_sign", "Fill & Sign")}</span>
                                 </button>
 
                                 <button
@@ -512,7 +523,7 @@ pub fn HomeView(
                                     <div class="tile-icon" style="color:#38bdf8">
                                         {svg_icon(IC_SCISSORS, 20, "currentColor")}
                                     </div>
-                                    <span>"Organize pages"</span>
+                                    <span>{move || i18n.t("home.tile_organize", "Organize pages")}</span>
                                 </button>
 
                                 <button
@@ -523,21 +534,23 @@ pub fn HomeView(
                                     <div class="tile-icon" style="color:#4ade80">
                                         {svg_icon(IC_LOCK, 20, "currentColor")}
                                     </div>
-                                    <span>"Protect PDF"</span>
+                                    <span>{move || i18n.t("home.tile_protect", "Protect PDF")}</span>
                                 </button>
                             </div>
                         </section>
 
                         <section class="home-panel">
                             <div class="home-panel-header">
-                                <h2>{move || lang.get().create_template()}</h2>
+                                <h2>{move || i18n.t("home.create_template", "Create from a template")}</h2>
                             </div>
                             <div class="template-grid">
                                 {TEMPLATES
                                     .iter()
                                     .map(|tpl| {
                                         let kind = tpl.kind;
+                                        let title_key = tpl.title_key;
                                         let title = tpl.title;
+                                        let sub_key = tpl.sub_key;
                                         let subtitle = tpl.subtitle;
                                         let gradient = tpl.gradient;
                                         let accent = tpl.accent;
@@ -551,8 +564,8 @@ pub fn HomeView(
                                                     {render_template_wireframe(kind, accent)}
                                                 </div>
                                                 <div class="tpl-meta">
-                                                    <strong>{title}</strong>
-                                                    <span>{subtitle}</span>
+                                                    <strong>{move || i18n.t(title_key, title)}</strong>
+                                                    <span>{move || i18n.t(sub_key, subtitle)}</span>
                                                 </div>
                                             </button>
                                         }
@@ -568,9 +581,9 @@ pub fn HomeView(
                                 <h2>
                                     {move || {
                                         if nav.get() == HomeNav::Starred {
-                                            "Starred files"
+                                            i18n.t("home.starred_files", "Starred files")
                                         } else {
-                                            lang.get().recent_files()
+                                            i18n.t("home.recent_files", "Recent files")
                                         }
                                     }}
                                 </h2>
@@ -578,11 +591,11 @@ pub fn HomeView(
                                     {move || {
                                         let len = filtered_files.get().len();
                                         if len == 0 {
-                                            "Drag & drop any PDF into the window to open instantly".to_string()
+                                            i18n.t("home.drop_hint", "Drag & drop any PDF into the window to open instantly")
                                         } else if len == 1 {
-                                            "1 document".to_string()
+                                            i18n.t("home.one_doc", "1 document")
                                         } else {
-                                            format!("{len} documents")
+                                            i18n.tf("home.n_docs", "{count} documents", &[("count", &len.to_string())])
                                         }
                                     }}
                                 </p>
@@ -594,14 +607,14 @@ pub fn HomeView(
                                     on:click=move |_| on_open_file.run(())
                                 >
                                     {svg_icon(IC_FOLDER, 14, "currentColor")}
-                                    <span>{move || lang.get().open_file()}</span>
+                                    <span>{move || i18n.t("home.open_file", "Open file")}</span>
                                 </button>
                                 <button
                                     type="button"
                                     class=move || if view_mode.get() == ViewMode::List { "rail-btn active" } else { "rail-btn" }
                                     on:click=move |_| set_view_mode.set(ViewMode::List)
-                                    title="List view"
-                                    aria-label="List view"
+                                    title=move || i18n.t("home.list_view", "List view")
+                                    aria-label=move || i18n.t("home.list_view", "List view")
                                 >
                                     {svg_icon(IC_LIST, 15, "currentColor")}
                                 </button>
@@ -609,8 +622,8 @@ pub fn HomeView(
                                     type="button"
                                     class=move || if view_mode.get() == ViewMode::Grid { "rail-btn active" } else { "rail-btn" }
                                     on:click=move |_| set_view_mode.set(ViewMode::Grid)
-                                    title="Grid view"
-                                    aria-label="Grid view"
+                                    title=move || i18n.t("home.grid_view", "Grid view")
+                                    aria-label=move || i18n.t("home.grid_view", "Grid view")
                                 >
                                     {svg_icon(IC_GRID, 15, "currentColor")}
                                 </button>
@@ -624,16 +637,16 @@ pub fn HomeView(
 
                             if files.is_empty() {
                                 let title = if is_starred_tab {
-                                    "No starred PDFs yet"
+                                    i18n.t("home.empty_starred_title", "No starred PDFs yet")
                                 } else if has_query {
-                                    "No matching PDFs found"
+                                    i18n.t("home.empty_search_title", "No matching PDFs found")
                                 } else {
-                                    "Drop a PDF file anywhere to begin"
+                                    i18n.t("home.empty_title", "Drop a PDF file anywhere to begin")
                                 };
                                 let subtitle = if is_starred_tab {
-                                    "Click the star icon on any recent document to pin it here for instant access."
+                                    i18n.t("home.empty_starred_sub", "Click the star icon on any recent document to pin it here for instant access.")
                                 } else {
-                                    "Open a local PDF with Ctrl+O, drag and drop files onto Paperbat, or try our built-in sample PDF."
+                                    i18n.t("home.empty_sub", "Open a local PDF with Ctrl+O, drag and drop files onto Paperbat, or try our built-in sample PDF.")
                                 };
                                 return view! {
                                     <div class="recent-empty-drop">
@@ -649,7 +662,7 @@ pub fn HomeView(
                                                 on:click=move |_| on_open_file.run(())
                                             >
                                                 {svg_icon(IC_FOLDER, 14, "currentColor")}
-                                                <span>"Open PDF"</span>
+                                                <span>{move || i18n.t("home.open_pdf", "Open PDF")}</span>
                                                 <kbd>"Ctrl+O"</kbd>
                                             </button>
                                             <button
@@ -658,7 +671,7 @@ pub fn HomeView(
                                                 on:click=move |_| on_create_sample.run(())
                                             >
                                                 {svg_icon(IC_SPARKLES, 14, "currentColor")}
-                                                <span>"Try Sample PDF"</span>
+                                                <span>{move || i18n.t("home.try_sample", "Try Sample PDF")}</span>
                                             </button>
                                         </div>
                                     </div>
@@ -670,8 +683,8 @@ pub fn HomeView(
                                 view! {
                                     <div class="recent-list">
                                         <div class="recent-header-row">
-                                            <span>"NAME"</span>
-                                            <span>"PAGES · SIZE · ACTIONS"</span>
+                                            <span>{move || i18n.t("home.col_name", "NAME")}</span>
+                                            <span>{move || i18n.t("home.col_actions", "PAGES · SIZE · ACTIONS")}</span>
                                         </div>
                                         {files
                                             .into_iter()

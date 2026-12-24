@@ -2,7 +2,7 @@ use crate::components::all_tools_view::AllToolsView;
 use crate::components::document_studio::DocumentStudio;
 use crate::components::home_view::HomeView;
 use crate::components::pdf_spaces_view::PdfSpacesView;
-use crate::i18n::Lang;
+use crate::i18n::{CUSTOM_CODE, I18n};
 use crate::icons::*;
 use crate::tauri_api::{
     self, format_bytes, listen_tauri_event, now_hhmm, set_document_theme, storage_get,
@@ -15,7 +15,6 @@ use wasm_bindgen::prelude::*;
 
 const RECENT_STORAGE_KEY: &str = "paperbat.recent.v1";
 const THEME_STORAGE_KEY: &str = "paperbat.theme.v1";
-const LANG_STORAGE_KEY: &str = "paperbat.lang.v1";
 fn normalize_path_key(path: &str) -> String {
     let p = path.trim().replace('/', "\\");
     if cfg!(windows) || (p.len() >= 2 && p.as_bytes()[1] == b':') {
@@ -48,12 +47,6 @@ fn load_theme() -> String {
     }
 }
 
-fn load_lang() -> Lang {
-    storage_get(LANG_STORAGE_KEY)
-        .map(|c| Lang::from_code(&c))
-        .unwrap_or(Lang::En)
-}
-
 fn load_saved_session() -> Vec<SavedSessionTab> {
     storage_get(SESSION_STORAGE_KEY)
         .and_then(|raw| serde_json::from_str(&raw).ok())
@@ -81,135 +74,206 @@ fn save_session_tabs(tabs: &[OpenTab]) {
 
 struct PaletteItem {
     id: &'static str,
+    title_key: &'static str,
     title: &'static str,
+    sub_key: &'static str,
     subtitle: &'static str,
+    badge_key: &'static str,
     badge: &'static str,
 }
 
 const PALETTE_ITEMS: &[PaletteItem] = &[
     PaletteItem {
         id: "open",
+        title_key: "palette.open.title",
         title: "Open PDF File...",
+        sub_key: "palette.open.sub",
         subtitle: "Browse local disk (Ctrl+O)",
+        badge_key: "palette.badge.file",
         badge: "File",
     },
     PaletteItem {
         id: "sample",
+        title_key: "palette.sample.title",
         title: "New Sample PDF",
+        sub_key: "palette.sample.sub",
         subtitle: "Generate a clean multi-page test document",
+        badge_key: "palette.badge.create",
         badge: "Create",
     },
     PaletteItem {
         id: "all_tools",
+        title_key: "palette.all_tools.title",
         title: "All Tools Directory (34 Tools)",
+        sub_key: "palette.all_tools.sub",
         subtitle: "Browse all 34 PDF tools",
+        badge_key: "palette.badge.view",
         badge: "View",
     },
     PaletteItem {
         id: "spaces",
+        title_key: "palette.spaces.title",
         title: "PDF Spaces (Work Across Files)",
+        sub_key: "palette.spaces.sub",
         subtitle: "Group PDFs and search across all of them",
+        badge_key: "palette.badge.view",
         badge: "View",
     },
     PaletteItem {
         id: "home",
+        title_key: "palette.home.title",
         title: "Go to Home Dashboard",
+        sub_key: "palette.home.sub",
         subtitle: "Recent files, templates & quick actions",
+        badge_key: "palette.badge.view",
         badge: "View",
     },
     PaletteItem {
         id: "edit",
+        title_key: "palette.edit.title",
         title: "Edit PDF (In-Place Text & Images)",
+        sub_key: "palette.edit.sub",
         subtitle: "Click existing text or images directly in stream",
+        badge_key: "palette.badge.edit",
         badge: "Edit",
     },
     PaletteItem {
         id: "export",
+        title_key: "palette.export.title",
         title: "Export PDF (Word .docx / MD / HTML / PNG)",
+        sub_key: "palette.export.sub",
         subtitle: "Convert to Word, Markdown, HTML, or images",
+        badge_key: "palette.badge.convert",
         badge: "Convert",
     },
     PaletteItem {
         id: "organize",
+        title_key: "palette.organize.title",
         title: "Organize Pages Grid",
+        sub_key: "palette.organize.sub",
         subtitle: "Reorder, rotate, duplicate, extract & insert blank",
+        badge_key: "palette.badge.pages",
         badge: "Pages",
     },
     PaletteItem {
         id: "combine",
+        title_key: "palette.combine.title",
         title: "Combine / Merge PDFs",
+        sub_key: "palette.combine.sub",
         subtitle: "Merge multiple PDFs into one file",
+        badge_key: "palette.badge.pages",
         badge: "Pages",
     },
     PaletteItem {
         id: "compress",
+        title_key: "palette.compress.title",
         title: "Compress PDF",
+        sub_key: "palette.compress.sub",
         subtitle: "Downsample images & compact streams",
+        badge_key: "palette.badge.optimize",
         badge: "Optimize",
     },
     PaletteItem {
         id: "sign",
+        title_key: "palette.sign.title",
         title: "Fill & Sign (Draw / Type)",
+        sub_key: "palette.sign.sub",
         subtitle: "Transparent /SMask signature stamp",
+        badge_key: "palette.badge.sign",
         badge: "Sign",
     },
     PaletteItem {
         id: "preflight",
+        title_key: "palette.preflight.title",
         title: "Print & Archival Preflight Audit",
+        sub_key: "palette.preflight.sub",
         subtitle: "0–100 score: fonts, images, metadata & encryption",
+        badge_key: "palette.badge.inspect",
         badge: "Inspect",
     },
     PaletteItem {
         id: "compare",
+        title_key: "palette.compare.title",
         title: "Visual Compare (Pixel + Text Diff)",
+        sub_key: "palette.compare.sub",
         subtitle: "Side-by-side magenta visual diff",
+        badge_key: "palette.badge.inspect",
         badge: "Inspect",
     },
     PaletteItem {
         id: "bates",
+        title_key: "palette.bates.title",
         title: "Headers, Footers & Bates Numbering",
+        sub_key: "palette.bates.sub",
         subtitle: "Legal exhibit prefixes & page numbering",
+        badge_key: "palette.badge.pages",
         badge: "Pages",
     },
     PaletteItem {
         id: "protect",
+        title_key: "palette.protect.title",
         title: "Protect PDF (AES-256 Encryption)",
+        sub_key: "palette.protect.sub",
         subtitle: "Lock PDF with PDF 2.0 AES-256 password",
+        badge_key: "palette.badge.secure",
         badge: "Secure",
     },
     PaletteItem {
         id: "redact",
+        title_key: "palette.redact.title",
         title: "Redact Permanently",
+        sub_key: "palette.redact.sub",
         subtitle: "Black out sensitive regions",
+        badge_key: "palette.badge.secure",
         badge: "Secure",
     },
     PaletteItem {
         id: "sanitize",
+        title_key: "palette.sanitize.title",
         title: "Sanitize Hidden Metadata",
+        sub_key: "palette.sanitize.sub",
         subtitle: "Strip /Info dictionary and XMP metadata",
+        badge_key: "palette.badge.secure",
         badge: "Secure",
     },
     PaletteItem {
+        id: "load_lang",
+        title_key: "palette.load_lang.title",
+        title: "Load Language File (.json)...",
+        sub_key: "palette.load_lang.sub",
+        subtitle: "Import a custom translation pack offline",
+        badge_key: "palette.badge.ui",
+        badge: "UI",
+    },
+    PaletteItem {
         id: "theme",
+        title_key: "palette.theme.title",
         title: "Toggle Dark / Light Theme",
+        sub_key: "palette.theme.sub",
         subtitle: "Switch between Dark Studio & Light Paper",
+        badge_key: "palette.badge.ui",
         badge: "UI",
     },
     PaletteItem {
         id: "shortcuts",
+        title_key: "palette.shortcuts.title",
         title: "Keyboard Shortcuts Cheat Sheet",
+        sub_key: "palette.shortcuts.sub",
         subtitle: "View all keyboard shortcuts (?)",
+        badge_key: "palette.badge.help",
         badge: "Help",
     },
 ];
 
 #[component]
 pub fn App() -> impl IntoView {
+    let i18n = I18n::new();
+    provide_context(i18n);
+    let locale_input_ref = NodeRef::<leptos::html::Input>::new();
     let (tabs, set_tabs) = signal::<Vec<OpenTab>>(Vec::new());
     let (active_tab_id, set_active_tab_id) = signal::<String>("home".to_string());
     let (recent_files, set_recent_files) = signal::<Vec<RecentFileEntry>>(load_recents());
     let (theme, set_theme) = signal::<String>(load_theme());
-    let (lang, set_lang) = signal::<Lang>(load_lang());
     let (menu_open, set_menu_open) = signal(false);
     let (shortcuts_open, set_shortcuts_open) = signal(false);
     let (palette_open, set_palette_open) = signal(false);
@@ -231,11 +295,6 @@ pub fn App() -> impl IntoView {
         let t = theme.get();
         set_document_theme(&t);
         storage_set(THEME_STORAGE_KEY, &t);
-    });
-
-    // Persist language
-    Effect::new(move |_| {
-        storage_set(LANG_STORAGE_KEY, lang.get().code());
     });
 
     // Persist recents
@@ -820,6 +879,12 @@ pub fn App() -> impl IntoView {
             "home" => set_active_tab_id.set("home".to_string()),
             "combine" => combine_files_cb.run(()),
             "images_to_pdf" => images_to_pdf_cb.run(()),
+            "load_lang" => {
+                if let Some(el) = locale_input_ref.get_untracked() {
+                    el.set_value("");
+                    el.click();
+                }
+            }
             "theme" => set_theme.update(|t| {
                 *t = if t == "dark" {
                     "light".to_string()
@@ -861,31 +926,40 @@ pub fn App() -> impl IntoView {
                             on:click=move |_| set_menu_open.update(|v| *v = !*v)
                         >
                             {svg_icon(IC_MENU, 15, "currentColor")}
-                            <span>"Menu"</span>
+                            <span>{move || i18n.t("nav.menu", "Menu")}</span>
                         </button>
                         <Show when=move || menu_open.get()>
                             <div class="dropdown-menu">
                                 <button type="button" on:click=move |_| { set_menu_open.set(false); open_file_dialog.run(()); }>
-                                    "Open PDF… (Ctrl+O)"
+                                    {move || i18n.t("menu.open_pdf", "Open PDF… (Ctrl+O)")}
                                 </button>
                                 <button type="button" on:click=move |_| { set_menu_open.set(false); create_sample_cb.run(()); }>
-                                    "New Sample PDF"
+                                    {move || i18n.t("menu.new_sample", "New Sample PDF")}
                                 </button>
                                 <button type="button" on:click=move |_| { set_menu_open.set(false); combine_files_cb.run(()); }>
-                                    "Combine PDFs…"
+                                    {move || i18n.t("menu.combine_pdfs", "Combine PDFs…")}
                                 </button>
                                 <button type="button" on:click=move |_| { set_menu_open.set(false); set_palette_open.set(true); }>
-                                    "Command Palette (Ctrl+K)"
+                                    {move || i18n.t("menu.command_palette", "Command Palette (Ctrl+K)")}
                                 </button>
                                 <button type="button" on:click=move |_| { set_menu_open.set(false); set_shortcuts_open.set(true); }>
-                                    "Keyboard Shortcuts (?)"
+                                    {move || i18n.t("menu.shortcuts", "Keyboard Shortcuts (?)")}
+                                </button>
+                                <button type="button" on:click=move |_| {
+                                    set_menu_open.set(false);
+                                    if let Some(el) = locale_input_ref.get_untracked() {
+                                        el.set_value("");
+                                        el.click();
+                                    }
+                                }>
+                                    {move || i18n.t("lang.load_file", "Load language file (.json)…")}
                                 </button>
                                 <div class="dropdown-divider" />
                                 <button type="button" style="color:var(--danger)" on:click=move |_| {
                                     set_menu_open.set(false);
                                     wasm_bindgen_futures::spawn_local(async { let _ = tauri_api::quit_app().await; });
                                 }>
-                                    "Quit Paperbat"
+                                    {move || i18n.t("menu.quit", "Quit Paperbat")}
                                 </button>
                             </div>
                         </Show>
@@ -894,7 +968,7 @@ pub fn App() -> impl IntoView {
                     <button
                         type="button"
                         class=move || if active_tab_id.get() == "home" { "chrome-btn active" } else { "chrome-btn" }
-                        title="Home"
+                        title=move || i18n.t("nav.home", "Home")
                         on:click=move |_| set_active_tab_id.set("home".to_string())
                     >
                         {svg_icon(IC_HOME, 15, "currentColor")}
@@ -906,7 +980,7 @@ pub fn App() -> impl IntoView {
                         on:click=move |_| set_active_tab_id.set("all_tools".to_string())
                     >
                         {svg_icon(IC_GRID, 15, "currentColor")}
-                        <span>{move || lang.get().all_tools()}</span>
+                        <span>{move || i18n.t("nav.all_tools", "All tools")}</span>
                     </button>
 
                     <div class="doc-tabs">
@@ -926,11 +1000,11 @@ pub fn App() -> impl IntoView {
                                     >
                                         {svg_icon(IC_STAR, 12, "#f59e0b")}
                                         <span class="doc-tab-name">{fname}</span>
-                                        {dirty.then(|| view! { <span title="Unsaved edits" style="color:#f59e0b;font-weight:700">"●"</span> })}
+                                        {dirty.then(|| view! { <span title=move || i18n.t("tab.unsaved", "Unsaved edits") style="color:#f59e0b;font-weight:700">"●"</span> })}
                                         <button
                                             type="button"
                                             class="doc-tab-close"
-                                            title="Close tab (Ctrl+W)"
+                                            title=move || i18n.t("tab.close", "Close tab (Ctrl+W)")
                                             on:click=move |ev| {
                                                 ev.stop_propagation();
                                                 close_tab(tid_close.clone());
@@ -950,7 +1024,7 @@ pub fn App() -> impl IntoView {
                         on:click=move |_| set_active_tab_id.set("spaces".to_string())
                     >
                         {svg_icon(IC_LAYERS, 14, "#f472b6")}
-                        <span>{move || lang.get().work_across_files()}</span>
+                        <span>{move || i18n.t("nav.spaces", "Work across files")}</span>
                     </button>
 
                     <button
@@ -959,7 +1033,7 @@ pub fn App() -> impl IntoView {
                         on:click=move |_| create_sample_cb.run(())
                     >
                         {svg_icon(IC_PLUS, 14, "currentColor")}
-                        <span>"Create"</span>
+                        <span>{move || i18n.t("nav.create", "Create")}</span>
                     </button>
                 </div>
 
@@ -967,42 +1041,100 @@ pub fn App() -> impl IntoView {
                     <button
                         type="button"
                         class="chrome-btn chrome-btn-outline"
-                        title="Command Palette (Ctrl+K)"
+                        title=move || i18n.t("menu.command_palette", "Command Palette (Ctrl+K)")
                         on:click=move |_| {
                             set_palette_query.set(String::new());
                             set_palette_open.set(true);
                         }
                     >
                         {svg_icon(IC_SEARCH, 13, "currentColor")}
-                        <span style="font-size:11.5px;opacity:0.85">"Search"</span>
+                        <span style="font-size:11.5px;opacity:0.85">{move || i18n.t("nav.search", "Search")}</span>
                         <kbd>"Ctrl+K"</kbd>
                     </button>
 
+                    <input
+                        type="file"
+                        accept=".json,application/json"
+                        node_ref=locale_input_ref
+                        style="display:none"
+                        on:change=move |ev| {
+                            let input = event_target::<web_sys::HtmlInputElement>(&ev);
+                            let Some(files) = input.files() else { return; };
+                            let Some(file) = files.get(0) else { return; };
+                            let Ok(reader) = web_sys::FileReader::new() else { return; };
+                            let reader_clone = reader.clone();
+                            let onload = Closure::once(move |_: JsValue| {
+                                let text = reader_clone
+                                    .result()
+                                    .ok()
+                                    .and_then(|v| v.as_string())
+                                    .unwrap_or_default();
+                                match i18n.import_custom_json(&text) {
+                                    Ok(name) => set_status.set(StatusMsg {
+                                        kind: StatusKind::Ok,
+                                        text: i18n.tf("lang.loaded", "Loaded language pack: {name}", &[("name", &name)]),
+                                    }),
+                                    Err(err) => set_status.set(StatusMsg {
+                                        kind: StatusKind::Err,
+                                        text: err,
+                                    }),
+                                }
+                            });
+                            reader.set_onload(Some(onload.as_ref().unchecked_ref()));
+                            onload.forget();
+                            let _ = reader.read_as_text(&file);
+                        }
+                    />
+
                     <select
-                        aria-label="Language"
-                        title=move || lang.get().label()
+                        aria-label=move || i18n.t("lang.label", "Language")
+                        title=move || i18n.current_label()
                         class="lang-select"
                         on:change=move |ev| {
-                            let val = event_target_value(&ev);
-                            set_lang.set(Lang::from_code(&val));
+                            let sel = event_target::<web_sys::HtmlSelectElement>(&ev);
+                            let val = sel.value();
+                            if val == "__load__" {
+                                sel.set_value(&i18n.code.get_untracked());
+                                if let Some(el) = locale_input_ref.get_untracked() {
+                                    el.set_value("");
+                                    el.click();
+                                }
+                            } else {
+                                i18n.set_locale(val);
+                            }
                         }
                     >
-                        {Lang::ALL.iter().map(|l| {
-                            let code = l.code();
-                            let upper = code.to_ascii_uppercase();
-                            let lbl = l.label();
+                        {move || {
+                            let cur = i18n.code.get();
+                            let list = i18n.locales.get();
+                            let load_label = i18n.t("lang.load_file", "Load language file (.json)…");
                             view! {
-                                <option value=code title=lbl selected=move || lang.get().code() == code>
-                                    {upper}
-                                </option>
+                                <>
+                                    {list.into_iter().map(|m| {
+                                        let code = m.code.clone();
+                                        let display = if m.code == CUSTOM_CODE {
+                                            format!("★ {}", m.native)
+                                        } else {
+                                            format!("{} · {}", m.code.to_ascii_uppercase(), m.native)
+                                        };
+                                        let title = m.name.clone();
+                                        let is_sel = cur == code;
+                                        view! {
+                                            <option value=code title=title selected=is_sel>
+                                                {display}
+                                            </option>
+                                        }
+                                    }).collect_view()}
+                                    <option value="__load__">{load_label}</option>
+                                </>
                             }
-                        }).collect_view()}
+                        }}
                     </select>
 
                     <button
                         type="button"
                         class="rail-btn"
-                        title="Keyboard Shortcuts (?)"
+                        title=move || i18n.t("menu.shortcuts", "Keyboard Shortcuts (?)")
                         on:click=move |_| set_shortcuts_open.set(true)
                     >
                         {svg_icon(IC_KEYBOARD, 15, "currentColor")}
@@ -1011,7 +1143,7 @@ pub fn App() -> impl IntoView {
                     <button
                         type="button"
                         class="rail-btn"
-                        title="Toggle Dark / Light theme"
+                        title=move || i18n.t("nav.toggle_theme", "Toggle Dark / Light theme")
                         on:click=move |_| set_theme.update(|t| {
                             *t = if t == "dark" { "light".to_string() } else { "dark".to_string() };
                         })
@@ -1029,9 +1161,11 @@ pub fn App() -> impl IntoView {
             <Show when=move || !recoverable_session.get().is_empty() && tabs.get().is_empty()>
                 <div style="display:flex;align-items:center;justify-content:space-between;padding:8px 16px;background:rgba(59,130,246,0.14);border-bottom:1px solid rgba(59,130,246,0.35);font-size:13px">
                     <span>
-                        "Recovered previous session ("
-                        {move || recoverable_session.get().len()}
-                        " document tab(s)). Would you like to restore?"
+                        {move || i18n.tf(
+                            "recovery.message",
+                            "Recovered previous session ({count} document tab(s)). Would you like to restore?",
+                            &[("count", &recoverable_session.get().len().to_string())],
+                        )}
                     </span>
                     <div style="display:flex;gap:8px">
                         <button
@@ -1045,7 +1179,7 @@ pub fn App() -> impl IntoView {
                                 }
                             }
                         >
-                            "Restore Session"
+                            {move || i18n.t("recovery.restore", "Restore Session")}
                         </button>
                         <button
                             type="button"
@@ -1055,7 +1189,7 @@ pub fn App() -> impl IntoView {
                                 storage_remove(SESSION_STORAGE_KEY);
                             }
                         >
-                            "Dismiss"
+                            {move || i18n.t("recovery.dismiss", "Dismiss")}
                         </button>
                     </div>
                 </div>
@@ -1066,7 +1200,6 @@ pub fn App() -> impl IntoView {
                 {move || match active_view.get() {
                     ActiveView::Home => view! {
                         <HomeView
-                            lang=lang
                             recent_files=recent_files
                             on_open_file=open_file_dialog
                             on_open_path=open_path_cb
@@ -1082,7 +1215,6 @@ pub fn App() -> impl IntoView {
                     }.into_any(),
                     ActiveView::AllTools => view! {
                         <AllToolsView
-                            lang=lang
                             active_doc_name=active_doc_name
                             on_select_tool=select_tool_from_dir
                             on_back=Callback::new(move |_| set_active_tab_id.set("home".to_string()))
@@ -1138,8 +1270,8 @@ pub fn App() -> impl IntoView {
                 </span>
                 <span>
                     "Paperbat 1.1.3 · "
-                    <kbd>"Ctrl+K"</kbd>" Command Palette · "
-                    <kbd>"?"</kbd>" Shortcuts"
+                    <kbd>"Ctrl+K"</kbd>" "{move || i18n.t("status.palette", "Command Palette")}" · "
+                    <kbd>"?"</kbd>" "{move || i18n.t("status.shortcuts", "Shortcuts")}
                 </span>
             </footer>
 
@@ -1148,8 +1280,8 @@ pub fn App() -> impl IntoView {
                 <div class="dropzone-overlay">
                     <div class="dropzone-card">
                         {svg_icon(IC_UPLOAD, 42, "#e5484d")}
-                        <h3>"Drop PDFs, Word (.docx), or Images Anywhere"</h3>
-                        <p>"PDF and Word documents open in a new tab · PNG, JPEG, and WebP convert to PDF"</p>
+                        <h3>{move || i18n.t("drop.title", "Drop PDFs, Word (.docx), or Images Anywhere")}</h3>
+                        <p>{move || i18n.t("drop.subtitle", "PDF and Word documents open in a new tab · PNG, JPEG, and WebP convert to PDF")}</p>
                     </div>
                 </div>
             </Show>
@@ -1163,7 +1295,7 @@ pub fn App() -> impl IntoView {
                             <input
                                 type="text"
                                 autofocus=true
-                                placeholder=move || lang.get().command_palette_placeholder()
+                                placeholder=move || i18n.t("palette.placeholder", "Type a command or tool (e.g. export, preflight, organize, dark)...")
                                 prop:value=move || palette_query.get()
                                 on:input=move |ev| set_palette_query.set(event_target_value(&ev))
                                 style="flex:1;background:transparent;border:none;outline:none;color:var(--text);font-size:15px"
@@ -1175,14 +1307,19 @@ pub fn App() -> impl IntoView {
                                 let q = palette_query.get().to_ascii_lowercase();
                                 PALETTE_ITEMS
                                     .iter()
-                                    .filter(|item| {
-                                        q.is_empty()
+                                    .filter_map(|item| {
+                                        let title = i18n.t(item.title_key, item.title);
+                                        let subtitle = i18n.t(item.sub_key, item.subtitle);
+                                        let badge = i18n.t(item.badge_key, item.badge);
+                                        let matched = q.is_empty()
+                                            || title.to_ascii_lowercase().contains(&q)
+                                            || subtitle.to_ascii_lowercase().contains(&q)
+                                            || badge.to_ascii_lowercase().contains(&q)
                                             || item.title.to_ascii_lowercase().contains(&q)
-                                            || item.subtitle.to_ascii_lowercase().contains(&q)
-                                            || item.badge.to_ascii_lowercase().contains(&q)
+                                            || item.subtitle.to_ascii_lowercase().contains(&q);
+                                        matched.then_some((item.id, title, subtitle, badge))
                                     })
-                                    .map(|item| {
-                                        let id = item.id;
+                                    .map(|(id, title, subtitle, badge)| {
                                         view! {
                                             <button
                                                 type="button"
@@ -1191,11 +1328,11 @@ pub fn App() -> impl IntoView {
                                                 on:click=move |_| run_command(id)
                                             >
                                                 <div style="text-align:left">
-                                                    <div style="font-weight:600;font-size:13px">{item.title}</div>
-                                                    <div style="font-size:11px;color:var(--text-muted)">{item.subtitle}</div>
+                                                    <div style="font-weight:600;font-size:13px">{title}</div>
+                                                    <div style="font-size:11px;color:var(--text-muted)">{subtitle}</div>
                                                 </div>
                                                 <span style="font-size:11px;padding:2px 8px;border-radius:999px;background:var(--bg-card);border:1px solid var(--border);color:var(--text-muted)">
-                                                    {item.badge}
+                                                    {badge}
                                                 </span>
                                             </button>
                                         }
@@ -1212,28 +1349,28 @@ pub fn App() -> impl IntoView {
                 <div class="modal-backdrop" on:click=move |_| set_shortcuts_open.set(false)>
                     <div class="modal" style="max-width:540px;width:92%" on:click=move |e| e.stop_propagation()>
                         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px">
-                            <h3 style="margin:0">"Keyboard Shortcuts"</h3>
+                            <h3 style="margin:0">{move || i18n.t("shortcuts.title", "Keyboard Shortcuts")}</h3>
                             <button type="button" class="mini-btn" on:click=move |_| set_shortcuts_open.set(false)>
                                 {svg_icon(IC_X, 15, "currentColor")}
                             </button>
                         </div>
                         <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px 18px;font-size:13px">
-                            <div><kbd>"Ctrl+K"</kbd>" Command Palette"</div>
-                            <div><kbd>"Ctrl+O"</kbd>" Open PDF"</div>
-                            <div><kbd>"Ctrl+S"</kbd>" / "<kbd>"Ctrl+Shift+S"</kbd>" Save / As"</div>
-                            <div><kbd>"Ctrl+Z"</kbd>" / "<kbd>"Ctrl+Y"</kbd>" Undo / Redo"</div>
-                            <div><kbd>"Ctrl+F"</kbd>" Find in PDF"</div>
-                            <div><kbd>"Ctrl+D"</kbd>" Edit Properties"</div>
-                            <div><kbd>"Ctrl+P"</kbd>" Print PDF"</div>
-                            <div><kbd>"F11"</kbd>" / "<kbd>"Ctrl+L"</kbd>" Presentation Mode"</div>
-                            <div><kbd>"Ctrl+0"</kbd>" / "<kbd>"1"</kbd>" / "<kbd>"2"</kbd>" Fit / 100% / Width"</div>
-                            <div><kbd>"Pinch"</kbd>" / "<kbd>"Ctrl+Wheel"</kbd>" Smooth Zoom"</div>
-                            <div><kbd>"↑ ↓ ← →"</kbd>" / "<kbd>"Space"</kbd>" Scroll & Slides"</div>
-                            <div><kbd>"Ctrl+Shift+±"</kbd>" Rotate CW / CCW"</div>
-                            <div><kbd>"V"</kbd>" / "<kbd>"H"</kbd>" / "<kbd>"E"</kbd>" Select / Hand / Edit"</div>
-                            <div><kbd>"T"</kbd>" / "<kbd>"U"</kbd>" / "<kbd>"S"</kbd>" / "<kbd>"D"</kbd>" Annotate"</div>
-                            <div><kbd>"F4"</kbd>" / "<kbd>"F8"</kbd>" Toggle Sidebars"</div>
-                            <div><kbd>"Ctrl+W"</kbd>" / "<kbd>"?"</kbd>" Close Tab / Help"</div>
+                            <div><kbd>"Ctrl+K"</kbd>" "{move || i18n.t("shortcuts.palette", "Command Palette")}</div>
+                            <div><kbd>"Ctrl+O"</kbd>" "{move || i18n.t("shortcuts.open", "Open PDF")}</div>
+                            <div><kbd>"Ctrl+S"</kbd>" / "<kbd>"Ctrl+Shift+S"</kbd>" "{move || i18n.t("shortcuts.save", "Save / As")}</div>
+                            <div><kbd>"Ctrl+Z"</kbd>" / "<kbd>"Ctrl+Y"</kbd>" "{move || i18n.t("shortcuts.undo_redo", "Undo / Redo")}</div>
+                            <div><kbd>"Ctrl+F"</kbd>" "{move || i18n.t("shortcuts.find", "Find in PDF")}</div>
+                            <div><kbd>"Ctrl+D"</kbd>" "{move || i18n.t("shortcuts.properties", "Edit Properties")}</div>
+                            <div><kbd>"Ctrl+P"</kbd>" "{move || i18n.t("shortcuts.print", "Print PDF")}</div>
+                            <div><kbd>"F11"</kbd>" / "<kbd>"Ctrl+L"</kbd>" "{move || i18n.t("shortcuts.present", "Presentation Mode")}</div>
+                            <div><kbd>"Ctrl+0"</kbd>" / "<kbd>"1"</kbd>" / "<kbd>"2"</kbd>" "{move || i18n.t("shortcuts.fit", "Fit / 100% / Width")}</div>
+                            <div><kbd>"Pinch"</kbd>" / "<kbd>"Ctrl+Wheel"</kbd>" "{move || i18n.t("shortcuts.zoom", "Smooth Zoom")}</div>
+                            <div><kbd>"↑ ↓ ← →"</kbd>" / "<kbd>"Space"</kbd>" "{move || i18n.t("shortcuts.scroll", "Scroll & Slides")}</div>
+                            <div><kbd>"Ctrl+Shift+±"</kbd>" "{move || i18n.t("shortcuts.rotate", "Rotate CW / CCW")}</div>
+                            <div><kbd>"V"</kbd>" / "<kbd>"H"</kbd>" / "<kbd>"E"</kbd>" "{move || i18n.t("shortcuts.modes", "Select / Hand / Edit")}</div>
+                            <div><kbd>"T"</kbd>" / "<kbd>"U"</kbd>" / "<kbd>"S"</kbd>" / "<kbd>"D"</kbd>" "{move || i18n.t("shortcuts.annotate", "Annotate")}</div>
+                            <div><kbd>"F4"</kbd>" / "<kbd>"F8"</kbd>" "{move || i18n.t("shortcuts.sidebars", "Toggle Sidebars")}</div>
+                            <div><kbd>"Ctrl+W"</kbd>" / "<kbd>"?"</kbd>" "{move || i18n.t("shortcuts.close_help", "Close Tab / Help")}</div>
                         </div>
                     </div>
                 </div>

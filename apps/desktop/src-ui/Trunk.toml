@@ -4,7 +4,7 @@ dist = "../dist"
 public_url = "/"
 
 [watch]
-watch = ["src", "styles.css", "index.html"]
+watch = ["src", "styles.css", "index.html", "locales"]
 
 [serve]
 addresses = ["127.0.0.1"]
