@@ -1,5 +1,7 @@
+use crate::edit_in_place::page_rotation;
+use crate::page::displayed_size;
 use crate::{PdfError, Result};
-use lopdf::{Document, Object, ObjectId};
+use lopdf::{Document, Object};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -51,53 +53,44 @@ fn read_info_string(doc: &Document, info_dict: &lopdf::Dictionary, key: &[u8]) -
     }
 }
 
-fn extract_media_box(doc: &Document, page_id: ObjectId) -> (f32, f32) {
-    let mut current = Some(page_id);
-    for _ in 0..16 {
-        let Some(id) = current else { break };
-        let Ok(Object::Dictionary(dict)) = doc.get_object(id) else {
-            break;
-        };
-        if let Ok(mb) = dict.get(b"MediaBox") {
-            let resolved = match mb {
-                Object::Reference(r) => doc.get_object(*r).ok(),
-                other => Some(other),
-            };
-            if let Some(Object::Array(arr)) = resolved
-                && arr.len() == 4
-            {
-                let nums: Vec<f32> = arr
-                    .iter()
-                    .filter_map(|o| match o {
-                        Object::Real(f) => Some(*f as f32),
-                        Object::Integer(i) => Some(*i as f32),
-                        _ => None,
-                    })
-                    .collect();
-                if nums.len() == 4 {
-                    return ((nums[2] - nums[0]).abs(), (nums[3] - nums[1]).abs());
-                }
+fn lowercase_with_byte_map(s: &str) -> (String, Vec<usize>) {
+    let mut lower = String::with_capacity(s.len());
+    let mut map = Vec::with_capacity(s.len() + 1);
+    for (orig_idx, ch) in s.char_indices() {
+        for lc in ch.to_lowercase() {
+            let before = lower.len();
+            lower.push(lc);
+            for _ in before..lower.len() {
+                map.push(orig_idx);
             }
         }
-        current = dict.get(b"Parent").ok().and_then(|p| p.as_reference().ok());
     }
-    (595.0, 842.0) // A4 fallback in points
+    map.push(s.len());
+    (lower, map)
 }
 
-fn extract_rotation(doc: &Document, page_id: ObjectId) -> i64 {
-    let Ok(Object::Dictionary(dict)) = doc.get_object(page_id) else {
-        return 0;
+pub fn requires_password(path: &Path) -> Result<bool> {
+    let doc = match Document::load(path) {
+        Ok(d) => d,
+        Err(lopdf::Error::InvalidPassword | lopdf::Error::Decryption(_)) => return Ok(true),
+        Err(e) => return Err(PdfError::Lopdf(e)),
     };
-    dict.get(b"Rotate")
-        .ok()
-        .and_then(|o| o.as_i64().ok())
-        .map(|r| r.rem_euclid(360))
-        .unwrap_or(0)
+    if !doc.is_encrypted() {
+        return Ok(false);
+    }
+    let mut probe = doc;
+    Ok(probe.decrypt("").is_err())
 }
 
 pub fn inspect_pdf(path: &Path) -> Result<PdfMetadata> {
     let meta = std::fs::metadata(path)?;
-    let doc = Document::load(path)?;
+    let doc = match Document::load(path) {
+        Ok(d) => d,
+        Err(lopdf::Error::InvalidPassword | lopdf::Error::Decryption(_)) => {
+            return Err(PdfError::PasswordRequired);
+        }
+        Err(e) => return Err(PdfError::Lopdf(e)),
+    };
     let encrypted = doc.is_encrypted();
 
     let (title, author, subject, creator) = doc
@@ -120,13 +113,8 @@ pub fn inspect_pdf(path: &Path) -> Result<PdfMetadata> {
     let page_map = doc.get_pages();
     let mut pages = Vec::with_capacity(page_map.len());
     for (page_num, page_id) in page_map {
-        let (w, h) = extract_media_box(&doc, page_id);
-        let rot = extract_rotation(&doc, page_id);
-        let (eff_w, eff_h) = if rot == 90 || rot == 270 {
-            (h, w)
-        } else {
-            (w, h)
-        };
+        let (eff_w, eff_h) = displayed_size(&doc, page_id);
+        let rot = i64::from(page_rotation(&doc, page_id));
         pages.push(PageInfo {
             page_number: page_num,
             width_pt: eff_w,
@@ -192,12 +180,15 @@ pub fn search_text(path: &Path, query: &str) -> Result<Vec<SearchHit>> {
         let Ok(page_text) = doc.extract_text(&[p]) else {
             continue;
         };
-        let lower = page_text.to_lowercase();
+        let (lower, byte_map) = lowercase_with_byte_map(&page_text);
         let count = lower.matches(&q).count();
         if count > 0 {
-            let pos = lower.find(&q).unwrap_or(0);
-            let start = page_text.floor_char_boundary(pos.saturating_sub(45));
-            let end = page_text.ceil_char_boundary((pos + q.len() + 65).min(page_text.len()));
+            let match_start = lower.find(&q).unwrap_or(0);
+            let match_end = (match_start + q.len()).min(lower.len());
+            let orig_match_start = byte_map.get(match_start).copied().unwrap_or(0);
+            let orig_match_end = byte_map.get(match_end).copied().unwrap_or(page_text.len());
+            let start = page_text.floor_char_boundary(orig_match_start.saturating_sub(45));
+            let end = page_text.ceil_char_boundary((orig_match_end + 65).min(page_text.len()));
             let snippet = page_text[start..end].replace(['\r', '\n'], " ");
             hits.push(SearchHit {
                 page_number: p,

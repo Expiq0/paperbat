@@ -39,6 +39,9 @@ pub enum PdfError {
 
     #[error("Page {page} out of range (document has {total} pages)")]
     PageOutOfRange { page: u32, total: u32 },
+
+    #[error("Password required to open encrypted PDF")]
+    PasswordRequired,
 }
 
 pub type Result<T> = std::result::Result<T, PdfError>;
@@ -95,7 +98,8 @@ pub use forms_bookmarks::{
     insert_image_on_page, list_bookmarks, list_form_fields, preflight_audit,
 };
 pub use inspect::{
-    PageInfo, PdfMetadata, SearchHit, extract_text, inspect_pdf, search_text, unlock_pdf,
+    PageInfo, PdfMetadata, SearchHit, extract_text, inspect_pdf, requires_password, search_text,
+    unlock_pdf,
 };
 pub use organize::{
     PageTransform, merge_pdfs, parse_page_ranges, reorder_and_transform, rotate_pages, split_pdf,
@@ -108,7 +112,7 @@ pub use pro_tools::{
 pub use protect::protect_pdf;
 pub use redact::add_redact_rect;
 pub use render::{
-    ImageExportFormat, RenderedPage, export_pages_to_images, render_page_png,
-    render_page_png_from_bytes,
+    ImageExportFormat, PdfRenderCache, RenderCacheStats, RenderedPage, export_pages_to_images,
+    render_page_png, render_page_png_from_bytes,
 };
 pub use sign::{NormalizedRect, stamp_signature_png};
