@@ -142,6 +142,16 @@ Verify your download against `SHA256SUMS.txt` in PowerShell:
 Get-FileHash .\Paperbat_1.1.4_x64-setup.exe -Algorithm SHA256
 ```
 
+### Linux (x86_64, Ubuntu 24.04+)
+
+| Package | Size | Best For |
+| :--- | :---: | :--- |
+| **`Paperbat_1.1.4_amd64.AppImage`** | **82.71 MB** | Portable desktop app (`chmod +x` and run) |
+| **`Paperbat_1.1.4_amd64.deb`** | **7.70 MB** | Debian / Ubuntu package (`sudo apt install ./Paperbat_1.1.4_amd64.deb`) |
+| **`paperbat-cli-x86_64-unknown-linux-gnu.tar.gz`** | **4.35 MB** | Standalone CLI + 22-tool MCP server |
+
+Verify on Linux with `sha256sum -c SHA256SUMS.txt --ignore-missing`. Prebuilt macOS `.dmg` packages (Apple Silicon and Intel) are tracked in [#15](https://github.com/TargetZero1/paperbat/issues/15); Mac users can build from source in the meantime using the commands under [Build &amp; Test](#build--test).
+
 ### AI Agents (22-Tool Stdio MCP Server)
 
 Paperbat's MCP server is strictly **opt-in**, binds **no network ports**, and runs over stdin/stdout only while invoked by your agent.
