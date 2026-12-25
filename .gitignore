@@ -12,6 +12,9 @@ release/
 node_modules/
 apps/desktop/dist/
 apps/desktop/node_modules/
+/.build-cache/
+/.build-tools/
+/artifacts/
 
 # OS & Editors
 .DS_Store
@@ -20,3 +23,4 @@ Thumbs.db
 .idea/
 *.swp
 *.tmp
+target/

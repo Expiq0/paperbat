@@ -2,6 +2,7 @@ use crate::components::all_tools_view::AllToolsView;
 use crate::components::document_studio::DocumentStudio;
 use crate::components::home_view::HomeView;
 use crate::components::pdf_spaces_view::PdfSpacesView;
+use crate::components::translation_settings::TranslationSettings;
 use crate::i18n::{CUSTOM_CODE, I18n};
 use crate::icons::*;
 use crate::tauri_api::{
@@ -331,6 +332,7 @@ pub fn App() -> impl IntoView {
     let (recent_files, set_recent_files) = signal::<Vec<RecentFileEntry>>(load_recents());
     let (theme, set_theme) = signal::<String>(load_theme());
     let (menu_open, set_menu_open) = signal(false);
+    let (translation_settings_open, set_translation_settings_open) = signal(false);
     let (shortcuts_open, set_shortcuts_open) = signal(false);
     let (palette_open, set_palette_open) = signal(false);
     let (palette_query, set_palette_query) = signal(String::new());
@@ -1311,6 +1313,9 @@ pub fn App() -> impl IntoView {
                                 <button type="button" on:click=move |_| { set_menu_open.set(false); set_shortcuts_open.set(true); }>
                                     {move || i18n.t("menu.shortcuts", "Keyboard Shortcuts (?)")}
                                 </button>
+                                <button type="button" on:click=move |_| { set_menu_open.set(false); set_translation_settings_open.set(true); }>
+                                    {move || i18n.t("menu.settings", "Settings")}
+                                </button>
                                 <button type="button" on:click=move |_| {
                                     set_menu_open.set(false);
                                     if let Some(el) = locale_input_ref.get_untracked() {
@@ -1878,6 +1883,10 @@ pub fn App() -> impl IntoView {
             </Show>
 
             // Opt-in GitHub Releases Updater Modal
+            <Show when=move || translation_settings_open.get()>
+                <TranslationSettings on_close=Callback::new(move |_| set_translation_settings_open.set(false)) />
+            </Show>
+
             <Show when=move || update_modal_open.get()>
                 <div class="modal-backdrop" on:click=move |_| {
                     if !update_installing.get_untracked() {

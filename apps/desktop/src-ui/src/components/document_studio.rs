@@ -598,6 +598,192 @@ fn copy_to_clipboard(text: &str) -> bool {
     false
 }
 
+fn translation_language_for_locale(code: &str) -> &'static str {
+    match code {
+        "ar" => "Arabic",
+        "fr" => "French",
+        "de" => "German",
+        "es" => "Spanish",
+        "tr" => "Turkish",
+        "zh" => "Chinese",
+        "ja" => "Japanese",
+        "hi" => "Hindi",
+        _ => "English",
+    }
+}
+
+#[derive(Clone)]
+struct DocumentTranslationBlock {
+    id: String,
+    op_index: usize,
+    source: String,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    font_size: f32,
+    font_family: String,
+    is_bold: bool,
+    is_italic: bool,
+    color_hex: String,
+    detected_align: String,
+    translation: Option<String>,
+    error: Option<String>,
+}
+
+#[derive(Clone)]
+struct DocumentTranslationImage {
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+}
+
+#[derive(Clone)]
+struct DocumentTranslationPage {
+    page_height_pt: f32,
+    blocks: Vec<DocumentTranslationBlock>,
+    images: Vec<DocumentTranslationImage>,
+    message: Option<String>,
+}
+
+enum DocumentTranslationRowKind {
+    TextRow(Vec<DocumentTranslationBlock>),
+    Image(DocumentTranslationImage),
+}
+
+struct DocumentTranslationRow {
+    kind: DocumentTranslationRowKind,
+    gap_before: f32,
+}
+
+fn document_translation_blocks(content: &PageEditableContent) -> Vec<DocumentTranslationBlock> {
+    content
+        .text_blocks
+        .iter()
+        .enumerate()
+        .filter(|(_, block)| !block.text.trim().is_empty() && block.angle_deg.abs() < 1.0)
+        .map(|(index, block)| DocumentTranslationBlock {
+            id: format!("{}-{index}", block.op_index),
+            op_index: block.op_index,
+            source: block.text.trim().to_owned(),
+            x: block.x.clamp(0.0, 1.0),
+            y: block.y.clamp(0.0, 1.0),
+            width: block.width.clamp(0.01, 1.0),
+            height: block.height.clamp(0.001, 1.0),
+            font_size: block.font_size.max(6.0),
+            font_family: block.font_family.clone(),
+            is_bold: block.is_bold || block.font_name.to_ascii_lowercase().contains("bold"),
+            is_italic: block.is_italic
+                || block.font_name.to_ascii_lowercase().contains("italic")
+                || block.font_name.to_ascii_lowercase().contains("oblique"),
+            color_hex: rgb_to_hex(block.color),
+            detected_align: block.detected_align.clone(),
+            translation: None,
+            error: None,
+        })
+        .collect()
+}
+
+fn document_translation_images(content: &PageEditableContent) -> Vec<DocumentTranslationImage> {
+    content
+        .image_blocks
+        .iter()
+        .filter(|img| img.width > 0.01 && img.height > 0.01)
+        .map(|img| DocumentTranslationImage {
+            x: img.x.clamp(0.0, 0.99),
+            y: img.y.clamp(0.0, 0.99),
+            width: img.width.clamp(0.01, 1.0 - img.x.clamp(0.0, 0.99)),
+            height: img.height.clamp(0.01, 1.0 - img.y.clamp(0.0, 0.99)),
+        })
+        .collect()
+}
+
+/// Group text blocks into visual rows (keeping columns and table cells separate)
+/// and interleave embedded images in vertical reading order so nothing overlaps.
+fn document_translation_rows(
+    blocks: &[DocumentTranslationBlock],
+    images: &[DocumentTranslationImage],
+) -> Vec<DocumentTranslationRow> {
+    let mut sorted = blocks.to_vec();
+    sorted.sort_by(|a, b| a.y.total_cmp(&b.y).then_with(|| a.x.total_cmp(&b.x)));
+    let mut text_rows: Vec<(f32, f32, Vec<DocumentTranslationBlock>)> = Vec::new();
+    for block in sorted {
+        let should_new = text_rows
+            .last()
+            .is_none_or(|(row_y, _, _)| (block.y - *row_y).abs() > 0.012);
+        if should_new {
+            let top = block.y;
+            let bottom = (block.y + block.height).min(1.0);
+            text_rows.push((top, bottom, vec![block]));
+        } else if let Some((row_y, row_bottom, row)) = text_rows.last_mut() {
+            *row_y = row_y.min(block.y);
+            *row_bottom = row_bottom.max((block.y + block.height).min(1.0));
+            row.push(block);
+        }
+    }
+    let mut items: Vec<(f32, f32, DocumentTranslationRowKind)> = text_rows
+        .into_iter()
+        .map(|(top, bottom, mut row)| {
+            row.sort_by(|a, b| a.x.total_cmp(&b.x));
+            (top, bottom, DocumentTranslationRowKind::TextRow(row))
+        })
+        .collect();
+    for img in images {
+        items.push((
+            img.y,
+            (img.y + img.height).min(1.0),
+            DocumentTranslationRowKind::Image(img.clone()),
+        ));
+    }
+    items.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+    let mut previous_bottom = 0.0_f32;
+    items
+        .into_iter()
+        .map(|(top, bottom, kind)| {
+            let gap_before = (top - previous_bottom).max(0.0);
+            previous_bottom = previous_bottom.max(bottom);
+            DocumentTranslationRow { kind, gap_before }
+        })
+        .collect()
+}
+
+/// Build exact percentage grid columns and per-cell column indices so multi-column
+/// layouts and table cells sit at their real PDF X positions without overlapping.
+fn document_translation_row_grid(blocks: &[DocumentTranslationBlock]) -> (String, Vec<usize>) {
+    let mut tracks: Vec<f32> = Vec::new();
+    let mut cell_cols: Vec<usize> = Vec::with_capacity(blocks.len());
+    let mut cursor = 0.0_f32;
+    for (idx, block) in blocks.iter().enumerate() {
+        let start = block.x.clamp(cursor, 0.98);
+        let max_right = blocks
+            .get(idx + 1)
+            .map(|next| (next.x - 0.012).max(start + block.width.min(0.98 - start)))
+            .unwrap_or(0.96);
+        let width = block
+            .width
+            .max(0.04)
+            .min((max_right - start).max(0.04))
+            .min((1.0 - start).max(0.02));
+        if start - cursor > 0.002 {
+            tracks.push((start - cursor) * 100.0);
+        }
+        tracks.push(width * 100.0);
+        cell_cols.push(tracks.len()); // 1-based CSS grid column index
+        cursor = (start + width).min(1.0);
+    }
+    if 1.0 - cursor > 0.002 {
+        tracks.push((1.0 - cursor) * 100.0);
+    }
+    let template = tracks
+        .into_iter()
+        .map(|pct| format!("minmax(0, {pct:.3}%)"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    (template, cell_cols)
+}
+
 #[component]
 pub fn DocumentStudio(
     tab: Signal<OpenTab>,
@@ -618,6 +804,65 @@ pub fn DocumentStudio(
     let (left_open, set_left_open) = signal(true);
     let (active_tool, set_active_tool) = signal::<Option<StudioToolId>>(None);
     let (quick_mode, set_quick_mode) = signal(QuickMode::Select);
+    let (translation_open, set_translation_open) = signal(
+        tauri_api::storage_get("paperbat.translation.open").as_deref() == Some("true"),
+    );
+    let (translation_source, set_translation_source) = signal(String::new());
+    let (translation_source_language, set_translation_source_language) = signal(
+        tauri_api::storage_get("paperbat.translation.source_language")
+            .unwrap_or_else(|| "Auto detect".into()),
+    );
+    let translation_source_ref = NodeRef::<leptos::html::Textarea>::new();
+    let (translation_language, set_translation_language) = signal(
+        tauri_api::storage_get("paperbat.translation.language")
+            .unwrap_or_else(|| translation_language_for_locale(&i18n.code.get_untracked()).into()),
+    );
+    let (translation_provider, set_translation_provider) = signal(
+        tauri_api::storage_get("paperbat.translation.provider").unwrap_or_else(|| "gemini".into()),
+    );
+    let (translation_result, set_translation_result) = signal::<Option<tauri_api::TranslationResult>>(None);
+    let (translation_error, set_translation_error) = signal::<Option<String>>(None);
+    let (translation_busy, set_translation_busy) = signal(false);
+    let (translation_request, set_translation_request) = signal(0u64);
+    let clear_translation_response = move || {
+        set_translation_request.update(|id| *id = id.wrapping_add(1));
+        set_translation_busy.set(false);
+        set_translation_result.set(None);
+        set_translation_error.set(None);
+    };
+    let start_translation = move || {
+        set_translation_request.update(|id| *id = id.wrapping_add(1));
+        let request_id = translation_request.get_untracked();
+        let text = translation_source.get_untracked();
+        if text.trim().is_empty() || text.len() > 12_000 {
+            set_translation_busy.set(false);
+            set_translation_result.set(None);
+            set_translation_error.set(Some(i18n.t(
+                "translation.invalid_source",
+                "Enter 1 to 12,000 bytes of text to translate.",
+            )));
+            return;
+        }
+        let source_language = translation_source_language.get_untracked();
+        let language = translation_language.get_untracked();
+        let provider = translation_provider.get_untracked();
+        set_translation_busy.set(true);
+        set_translation_result.set(None);
+        set_translation_error.set(None);
+        wasm_bindgen_futures::spawn_local(async move {
+            let result = tauri_api::translate_selection(&text, &source_language, &language, &provider).await;
+            if translation_request.get_untracked() != request_id {
+                return;
+            }
+            set_translation_busy.set(false);
+            match result {
+                Ok(value) => set_translation_result.set(Some(value)),
+                Err(error) => set_translation_error.set(Some(error)),
+            }
+        });
+    };
+    // Do not auto-focus the translation textarea when the panel opens:
+    // focusing it clears the user's active PDF text selection.
     let (right_tab, set_right_tab) = signal::<Option<RightDrawerTab>>(None);
     let (invert_page_dark, set_invert_page_dark) = signal(false);
     let (organize_grid_open, set_organize_grid_open) = signal(false);
@@ -660,6 +905,198 @@ pub fn DocumentStudio(
     let (thumbnails, set_thumbnails) = signal::<HashMap<u32, String>>(HashMap::new());
     let (system_fonts, set_system_fonts) = signal::<Vec<SystemFontFamily>>(Vec::new());
     let (busy, set_busy) = signal(false);
+    let (document_translation_pages, set_document_translation_pages) = signal::<HashMap<u32, DocumentTranslationPage>>(HashMap::new());
+    let (document_translation_show, set_document_translation_show) = signal(false);
+    let (document_translation_running, set_document_translation_running) = signal(false);
+    let (document_translation_cancelled, set_document_translation_cancelled) = signal(false);
+    let (document_translation_progress, set_document_translation_progress) = signal((0usize, 0usize));
+    let (document_translation_errors, set_document_translation_errors) = signal::<Vec<String>>(Vec::new());
+    let (document_translation_error_count, set_document_translation_error_count) = signal(0usize);
+    let has_document_translation_errors = move || -> bool {
+        document_translation_error_count.get() > 0
+    };
+    let (document_translation_fallback, set_document_translation_fallback) = signal::<Option<String>>(None);
+    let (document_translation_job_id, set_document_translation_job_id) = signal::<Option<String>>(None);
+    let (document_translation_generation, set_document_translation_generation) = signal(0u64);
+    let record_document_translation_error = move |message: String| {
+        set_document_translation_error_count.update(|count| *count += 1);
+        set_document_translation_errors.update(|errors| {
+            if errors.len() == 8 { errors.remove(0); }
+            errors.push(message);
+        });
+    };
+    let start_document_translation = move || {
+        if document_translation_running.get_untracked() { return; }
+        let page_items = pages.get_untracked();
+        let total = page_items.len();
+        let document_id = tab.with_untracked(|t| t.meta.file_path.clone());
+        let source_language = translation_source_language.get_untracked();
+        let target_language = translation_language.get_untracked();
+        let provider = translation_provider.get_untracked();
+        let job_id = format!("{}-{}", js_sys::Date::now() as u64, (js_sys::Math::random() * 1_000_000_000.0) as u64);
+        set_document_translation_generation.update(|n| *n = n.wrapping_add(1));
+        let generation = document_translation_generation.get_untracked();
+        set_document_translation_running.set(true);
+        set_document_translation_cancelled.set(false);
+        set_document_translation_show.set(true);
+        set_document_translation_progress.set((0, total));
+        set_document_translation_errors.set(Vec::new());
+        set_document_translation_error_count.set(0);
+        set_document_translation_fallback.set(None);
+        set_document_translation_pages.set(HashMap::new());
+        set_document_translation_job_id.set(Some(job_id.clone()));
+        wasm_bindgen_futures::spawn_local(async move {
+            'pages: for (page_index, item) in page_items.into_iter().enumerate() {
+                if document_translation_generation.get_untracked() != generation { break; }
+                let page = item.source_page;
+                set_document_translation_progress.set((page_index + 1, total));
+                if item.rotate_delta != 0 {
+                    set_document_translation_pages.update(|map| { map.insert(page, DocumentTranslationPage {
+                        page_height_pt: 841.89,
+                        blocks: Vec::new(),
+                        images: Vec::new(),
+                        message: Some(i18n.t("translation.document_rotated", "Translation unavailable for rotated pages.")),
+                    }); });
+                    continue;
+                }
+                let content = match tauri_api::inspect_page_translation_blocks(&document_id, page).await {
+                    Ok(content) => content,
+                    Err(error) => {
+                        if document_translation_generation.get_untracked() != generation { break; }
+                        record_document_translation_error(format!("Page {page}: {error}"));
+                        set_document_translation_pages.update(|map| { map.insert(page, DocumentTranslationPage {
+                            page_height_pt: 841.89,
+                            blocks: Vec::new(),
+                            images: Vec::new(),
+                            message: Some(error),
+                        }); });
+                        continue;
+                    }
+                };
+                if document_translation_generation.get_untracked() != generation { break; }
+                let page_height_pt = content.page_height_pt.max(1.0);
+                let images = document_translation_images(&content);
+                let mut blocks = document_translation_blocks(&content);
+                if blocks.is_empty() {
+                    set_document_translation_pages.update(|map| { map.insert(page, DocumentTranslationPage {
+                        page_height_pt,
+                        blocks,
+                        images,
+                        message: Some(i18n.t("translation.document_no_text", "No selectable text on this page.")),
+                    }); });
+                    continue;
+                }
+                let mut batches: Vec<Vec<tauri_api::TranslationBlockInput>> = Vec::new();
+                let mut batch = Vec::new();
+                let mut bytes = 0usize;
+                for block in &mut blocks {
+                    if block.source.len() > 12_000 {
+                        block.error = Some(i18n.t("translation.document_block_too_long", "Text block exceeds the 12,000-byte limit."));
+                        record_document_translation_error(format!("Page {page}, block {}: text is too long.", block.id));
+                        continue;
+                    }
+                    if batch.len() == 8 || bytes + block.source.len() > 12_000 {
+                        batches.push(std::mem::take(&mut batch));
+                        bytes = 0;
+                    }
+                    bytes += block.source.len();
+                    batch.push(tauri_api::TranslationBlockInput { id: block.id.clone(), text: block.source.clone() });
+                }
+                if !batch.is_empty() { batches.push(batch); }
+                set_document_translation_pages.update(|map| { map.insert(page, DocumentTranslationPage {
+                    page_height_pt,
+                    blocks,
+                    images,
+                    message: None,
+                }); });
+                for batch in batches {
+                    if document_translation_generation.get_untracked() != generation { break 'pages; }
+                    let response = tauri_api::translate_blocks(&document_id, page, &job_id, &source_language, &target_language, &provider, &batch).await;
+                    if document_translation_generation.get_untracked() != generation { break 'pages; }
+                    match response {
+                        Ok(results) => {
+                            for result in results {
+                                if let Some(reason) = result.result.as_ref().and_then(|r| r.fallback_reason.as_ref()) {
+                                    set_document_translation_fallback.set(Some(reason.clone()));
+                                }
+                                if let Some(error) = &result.error {
+                                    record_document_translation_error(format!("Page {page}, block {}: {error}", result.id));
+                                }
+                                set_document_translation_pages.update(|map| {
+                                    if let Some(page_data) = map.get_mut(&page) {
+                                        if let Some(block) = page_data.blocks.iter_mut().find(|b| b.id == result.id) {
+                                            block.translation = result.result.map(|r| r.translation);
+                                            block.error = result.error;
+                                        }
+                                    }
+                                });
+                            }
+                        }
+                        Err(error) => {
+                            record_document_translation_error(format!("Page {page}: {error}"));
+                            set_document_translation_pages.update(|map| {
+                                if let Some(page_data) = map.get_mut(&page) {
+                                    for block in &mut page_data.blocks {
+                                        if batch.iter().any(|input| input.id == block.id) {
+                                            block.error = Some(error.clone());
+                                        }
+                                    }
+                                }
+                            });
+                        }
+                    }
+                }
+            }
+            let _ = tauri_api::finish_translation_job(&job_id).await;
+            if document_translation_generation.get_untracked() == generation {
+                set_document_translation_running.set(false);
+                set_document_translation_job_id.set(None);
+                set_document_translation_progress.set((total, total));
+            }
+        });
+    };
+    let document_translation_context = StoredValue::new_local((
+        initial_tab.meta.file_path.clone(),
+        translation_source_language.get_untracked(),
+        translation_language.get_untracked(),
+        translation_provider.get_untracked(),
+        pages.with_untracked(|list| list.iter().map(|p| (p.source_page, p.rotate_delta)).collect::<Vec<_>>()),
+    ));
+    Effect::new(move |_| {
+        let current = (
+            tab.with(|t| t.meta.file_path.clone()),
+            translation_source_language.get(),
+            translation_language.get(),
+            translation_provider.get(),
+            pages.with(|list| list.iter().map(|p| (p.source_page, p.rotate_delta)).collect::<Vec<_>>()),
+        );
+        if document_translation_context.get_value() != current {
+            document_translation_context.set_value(current);
+            set_document_translation_generation.update(|n| *n = n.wrapping_add(1));
+            set_document_translation_running.set(false);
+            set_document_translation_show.set(false);
+            set_document_translation_pages.set(HashMap::new());
+            set_document_translation_progress.set((0, 0));
+            set_document_translation_fallback.set(None);
+            if let Some(job_id) = document_translation_job_id.get_untracked() {
+                set_document_translation_job_id.set(None);
+                wasm_bindgen_futures::spawn_local(async move {
+                    let _ = tauri_api::cancel_translation_job(&job_id).await;
+                });
+            }
+        }
+    });
+    let cancel_document_translation = move || {
+        if let Some(job_id) = document_translation_job_id.get_untracked() {
+            set_document_translation_generation.update(|n| *n = n.wrapping_add(1));
+            set_document_translation_running.set(false);
+            set_document_translation_cancelled.set(true);
+            set_document_translation_job_id.set(None);
+            wasm_bindgen_futures::spawn_local(async move {
+                let _ = tauri_api::cancel_translation_job(&job_id).await;
+            });
+        }
+    };
 
     // Tool configuration parameters
     let (split_spec, set_split_spec) = signal(initial_split);
@@ -3831,6 +4268,47 @@ pub fn DocumentStudio(
                     </button>
                     <button
                         type="button"
+                        class=move || if translation_open.get() { "btn btn-primary" } else { "btn" }
+                        title=move || i18n.t("translation.toggle", "Toggle translation panel")
+                        aria-label=move || i18n.t("translation.toggle", "Toggle translation panel")
+                        aria-expanded=move || translation_open.get().to_string()
+                        on:click=move |_| {
+                            let next = !translation_open.get_untracked();
+                            set_translation_open.set(next);
+                            tauri_api::storage_set("paperbat.translation.open", if next { "true" } else { "false" });
+                        }
+                    >
+                        {svg_icon(IC_GLOBE, 13, "currentColor")}
+                        " " {move || i18n.t("translation.title", "Translate")}
+                    </button>
+                    <button
+                        type="button"
+                        class="btn"
+                        disabled=move || document_translation_running.get() || pages.with(Vec::is_empty)
+                        on:click=move |_| start_document_translation()
+                    >
+                        {move || i18n.t("translation.document_action", "Translate Document")}
+                    </button>
+                    <button
+                        type="button"
+                        class=move || if document_translation_show.get() { "btn btn-primary" } else { "btn" }
+                        disabled=move || document_translation_progress.with(|(_, total)| *total == 0)
+                        aria-pressed=move || document_translation_show.get().to_string()
+                        on:click=move |_| set_document_translation_show.update(|show| *show = !*show)
+                    >
+                        {move || if document_translation_show.get() {
+                            i18n.t("translation.document_hide", "Hide Translations")
+                        } else {
+                            i18n.t("translation.document_show", "Show Translations")
+                        }}
+                    </button>
+                    <Show when=move || document_translation_running.get()>
+                        <button type="button" class="btn btn-danger" on:click=move |_| cancel_document_translation()>
+                            {move || i18n.t("translation.document_cancel", "Cancel")}
+                        </button>
+                    </Show>
+                    <button
+                        type="button"
                         class="summary-pill-btn"
                         disabled=move || busy.get()
                         on:click=move |_| set_right_tab.set(Some(RightDrawerTab::Summary))
@@ -4461,6 +4939,30 @@ pub fn DocumentStudio(
 
                 // 3 & 4. Center Document Canvas + Floating Quick Action Rail
                 <section class="canvas-area">
+                    <Show when=move || document_translation_progress.with(|(_, total)| *total > 0)>
+                        <div class="document-translation-status" role="status" aria-live="polite">
+                            <strong>{move || {
+                                let (current, total) = document_translation_progress.get();
+                                if document_translation_cancelled.get() {
+                                    i18n.t("translation.document_cancelled", "Document translation cancelled")
+                                } else if document_translation_running.get() {
+                                    i18n.tf("translation.document_progress", "Translating page {current} of {total}", &[("current", &current.to_string()), ("total", &total.to_string())])
+                                } else {
+                                    i18n.t("translation.document_complete", "Document translation complete")
+                                }
+                            }}</strong>
+                            <Show when=move || document_translation_fallback.with(Option::is_some)>
+                                <span>{move || document_translation_fallback.with(|reason| reason.as_ref().map(|r| format!("{r} {}", i18n.t("translation.fallback", "Using Local instead."))).unwrap_or_default())}</span>
+                            </Show>
+                            <Show when=has_document_translation_errors>
+                                <span class="document-translation-error" role="alert">
+                                    {move || i18n.tf("translation.document_errors", "{count} translation errors", &[("count", &document_translation_error_count.get().to_string())])}
+                                    " · "
+                                    {move || document_translation_errors.with(|errors| errors.last().cloned().unwrap_or_default())}
+                                </span>
+                            </Show>
+                        </div>
+                    </Show>
                     <div class="floating-quick-bar">
                         <button
                             type="button"
@@ -4971,10 +5473,27 @@ pub fn DocumentStudio(
                                         let is_active_page = move || active_index.get() == idx;
                                         let stage_id = format!("pdf-page-stage-{idx}");
 
+                                        let has_inline_translation = move || {
+                                            document_translation_show.get()
+                                                && document_translation_pages
+                                                    .with(|map| map.contains_key(&src_page))
+                                        };
                                         view! {
+                                            <div class="translated-page-pair">
                                             <div
                                                 id=stage_id
-                                                class=move || if is_active_page() { "page-stage active-page" } else { "page-stage" }
+                                                class=move || {
+                                                    let mut cls = if is_active_page() {
+                                                        "page-stage active-page"
+                                                    } else {
+                                                        "page-stage"
+                                                    }
+                                                    .to_string();
+                                                    if has_inline_translation() {
+                                                        cls.push_str(" inline-translation-active");
+                                                    }
+                                                    cls
+                                                }
                                                 style=move || {
                                                     let vis = visual_zoom.get();
                                                     let w = base_w * vis;
@@ -4984,7 +5503,11 @@ pub fn DocumentStudio(
                                                         QuickMode::Text | QuickMode::Comment | QuickMode::Draw => "crosshair",
                                                         _ => "default",
                                                     };
-                                                    format!("width:{w:.1}px;height:{h:.1}px;cursor:{cursor};")
+                                                    if has_inline_translation() {
+                                                        format!("width:{w:.1}px;min-height:{h:.1}px;height:auto;cursor:{cursor};")
+                                                    } else {
+                                                        format!("width:{w:.1}px;height:{h:.1}px;cursor:{cursor};")
+                                                    }
                                                 }
                                                 on:pointerdown=move |ev: web_sys::PointerEvent| {
                                                     if !is_active_page() {
@@ -4995,6 +5518,7 @@ pub fn DocumentStudio(
                                                 on:pointermove=on_stage_pointer_move
                                                 on:pointerup=on_stage_pointer_up
                                             >
+                                                <Show when=move || !has_inline_translation()>
                                                 {move || {
                                                     if let Some(pimg) = rendered_pages.with(|m| m.get(&src_page).cloned()) {
                                                         let alt = format!("Page {src_page}");
@@ -5024,9 +5548,174 @@ pub fn DocumentStudio(
                                                         }.into_any()
                                                     }
                                                 }}
+                                                </Show>
+
+                                                <Show when=has_inline_translation>
+                                                    {move || document_translation_pages.with(|map| map.get(&src_page).cloned()).map(|page_data| {
+                                                        let rows = document_translation_rows(&page_data.blocks, &page_data.images);
+                                                        let page_h_pt = page_data.page_height_pt.max(1.0);
+                                                        let message = page_data.message;
+                                                        let cancelled = document_translation_cancelled.get();
+                                                        let inv = invert_page_dark.get();
+                                                        let raster_url = rendered_pages.with(|m| m.get(&src_page).map(|p| p.data_url.clone()));
+                                                        let page_style = move || {
+                                                            let vis = visual_zoom.get();
+                                                            let mut st = format!(
+                                                                "min-height:{:.1}px;",
+                                                                base_h * vis
+                                                            );
+                                                            if inv {
+                                                                st.push_str("filter:invert(0.92) hue-rotate(180deg);");
+                                                            }
+                                                            st
+                                                        };
+                                                        view! {
+                                                            <div class="inline-translation-page" style=page_style>
+                                                                {message.map(|message| view! { <p class="inline-translation-note">{message}</p> })}
+                                                                <div class="inline-translation-flow">
+                                                                    {rows.into_iter().map(|row| {
+                                                                        let gap_before = row.gap_before;
+                                                                        let row_margin = move || {
+                                                                            let vis = visual_zoom.get();
+                                                                            let raw_px = gap_before * page_h_pt * vis;
+                                                                            format!("margin-top:{:.1}px;", raw_px.clamp(4.0 * vis, 64.0 * vis))
+                                                                        };
+                                                                        match row.kind {
+                                                                            DocumentTranslationRowKind::Image(img) => {
+                                                                                let url_opt = raster_url.clone();
+                                                                                let img_box_style = move || {
+                                                                                    let vis = visual_zoom.get();
+                                                                                    let h_px = (img.height * base_h * vis).max(16.0);
+                                                                                    format!(
+                                                                                        "margin-left:{:.3}%;width:{:.3}%;height:{:.1}px;",
+                                                                                        img.x * 100.0,
+                                                                                        img.width * 100.0,
+                                                                                        h_px
+                                                                                    )
+                                                                                };
+                                                                                let inner_img_style = format!(
+                                                                                    "left:{:.3}%;top:{:.3}%;width:{:.3}%;height:{:.3}%;",
+                                                                                    -(img.x / img.width) * 100.0,
+                                                                                    -(img.y / img.height) * 100.0,
+                                                                                    (1.0 / img.width) * 100.0,
+                                                                                    (1.0 / img.height) * 100.0,
+                                                                                );
+                                                                                view! {
+                                                                                    <div class="inline-translation-row" style=row_margin>
+                                                                                        {url_opt.map(|url| view! {
+                                                                                            <div class="inline-translation-image" style=img_box_style>
+                                                                                                <img src=url alt="" draggable="false" style=inner_img_style />
+                                                                                            </div>
+                                                                                        })}
+                                                                                    </div>
+                                                                                }.into_any()
+                                                                            }
+                                                                            DocumentTranslationRowKind::TextRow(row_blocks) => {
+                                                                                let (grid_template, cell_cols) = document_translation_row_grid(&row_blocks);
+                                                                                let row_style = move || {
+                                                                                    let vis = visual_zoom.get();
+                                                                                    let raw_px = gap_before * page_h_pt * vis;
+                                                                                    format!(
+                                                                                        "margin-top:{:.1}px;grid-template-columns:{grid_template};",
+                                                                                        raw_px.clamp(4.0 * vis, 64.0 * vis)
+                                                                                    )
+                                                                                };
+                                                                                view! {
+                                                                                    <div class="inline-translation-row inline-translation-text-row" style=row_style>
+                                                                                        {row_blocks.into_iter().zip(cell_cols).map(|(block, col_idx)| {
+                                                                                            let block_op_idx = block.op_index;
+                                                                                            let fam = css_font_family(&block.font_family);
+                                                                                            let weight = if block.is_bold { "700" } else { "400" };
+                                                                                            let font_style = if block.is_italic { "italic" } else { "normal" };
+                                                                                            let align = match block.detected_align.as_str() {
+                                                                                                "center" => "center",
+                                                                                                "right" => "right",
+                                                                                                _ => "start",
+                                                                                            };
+                                                                                            let src_fs = block.font_size;
+                                                                                            let color_hex = block.color_hex.clone();
+                                                                                            let source_style = move || {
+                                                                                                let vis = visual_zoom.get();
+                                                                                                format!(
+                                                                                                    "font-family:{fam};font-size:{:.2}px;font-weight:{weight};font-style:{font_style};color:{color_hex};text-align:{align};",
+                                                                                                    (src_fs * vis).clamp(8.5, 48.0)
+                                                                                                )
+                                                                                            };
+                                                                                            let target_style = move || {
+                                                                                                let vis = visual_zoom.get();
+                                                                                                format!(
+                                                                                                    "font-size:{:.2}px;",
+                                                                                                    (src_fs * 0.94 * vis).clamp(9.0, 36.0)
+                                                                                                )
+                                                                                            };
+                                                                                            let translated = block.translation.unwrap_or_else(|| {
+                                                                                                block.error.clone().unwrap_or_else(|| if cancelled {
+                                                                                                    i18n.t("translation.document_not_translated", "Not translated")
+                                                                                                } else {
+                                                                                                    i18n.t("translation.document_pending", "Waiting for translation…")
+                                                                                                })
+                                                                                            });
+                                                                                            let cell_class = if block.error.is_some() {
+                                                                                                "inline-translation-cell failed"
+                                                                                            } else {
+                                                                                                "inline-translation-cell"
+                                                                                            };
+                                                                                            let cell_style = format!("grid-column:{col_idx};");
+                                                                                            view! {
+                                                                                                <div class=cell_class style=cell_style>
+                                                                                                    <div class="inline-translation-source" style=source_style>{block.source}</div>
+                                                                                                    <div class="inline-translation-target" dir="auto" style=target_style>{translated}</div>
+                                                                                                    <button
+                                                                                                        type="button"
+                                                                                                        class="inline-translation-edit-btn"
+                                                                                                        title=move || i18n.t("studio.edit_in_place", "Edit existing text and images (E)")
+                                                                                                        on:click=move |ev: leptos::ev::MouseEvent| {
+                                                                                                            ev.stop_propagation();
+                                                                                                            set_active_index.set(idx);
+                                                                                                            set_document_translation_show.set(false);
+                                                                                                            activate_mode(QuickMode::EditContent);
+                                                                                                            if let Some(target_block) = editable_content.with_untracked(|c| {
+                                                                                                                c.as_ref()
+                                                                                                                    .filter(|content| content.page_number == src_page)
+                                                                                                                    .and_then(|content| content.text_blocks.iter().find(|b| b.op_index == block_op_idx).cloned())
+                                                                                                            }) {
+                                                                                                                set_selected_image_block.set(None);
+                                                                                                                set_edit_block_value.set(target_block.text.clone());
+                                                                                                                set_edit_block_font_size.set(target_block.font_size);
+                                                                                                                set_edit_block_font_family.set("original".to_string());
+                                                                                                                set_edit_block_bold.set(
+                                                                                                                    target_block.is_bold
+                                                                                                                        || target_block.font_name.to_ascii_lowercase().contains("bold")
+                                                                                                                );
+                                                                                                                set_edit_block_italic.set(
+                                                                                                                    target_block.is_italic
+                                                                                                                        || target_block.font_name.to_ascii_lowercase().contains("italic")
+                                                                                                                        || target_block.font_name.to_ascii_lowercase().contains("oblique")
+                                                                                                                );
+                                                                                                                set_edit_block_color_hex.set(rgb_to_hex(target_block.color));
+                                                                                                                set_edit_block_pos_override.set(None);
+                                                                                                                set_selected_text_block.set(Some(target_block));
+                                                                                                            }
+                                                                                                        }
+                                                                                                    >
+                                                                                                        {move || i18n.t("common.edit", "Edit")}
+                                                                                                    </button>
+                                                                                                </div>
+                                                                                            }
+                                                                                        }).collect_view()}
+                                                                                    </div>
+                                                                                }.into_any()
+                                                                            }
+                                                                        }
+                                                                    }).collect_view()}
+                                                                </div>
+                                                            </div>
+                                                        }
+                                                    })}
+                                                </Show>
 
                                                 // Active-page interactive overlays (text selection, edit boxes, draw, sign, etc.)
-                                                <Show when=is_active_page>
+                                                <Show when=move || is_active_page() && !has_inline_translation()>
                                                     // Transparent 1:1 Aligned Selectable Text Layer
                                                     <Show when=move || quick_mode.get() == QuickMode::Select && current_rotate_delta.get() == 0 && editable_content.with(Option::is_some)>
                                                         {move || {
@@ -5070,7 +5759,27 @@ pub fn DocumentStudio(
                                                                 }
                                                             }).collect_view();
                                                             view! {
-                                                                <div class="pdf-text-layer">{spans}</div>
+                                                                <div class="pdf-text-layer" on:mouseup=move |ev: leptos::ev::MouseEvent| {
+                                                                    // Only capture/translate text selection when the Translation side panel is open.
+                                                                    if !translation_open.get_untracked() {
+                                                                        return;
+                                                                    }
+                                                                    let Some(win) = web_sys::window() else { return; };
+                                                                    let Some(layer) = ev.current_target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()) else { return; };
+                                                                    let Ok(Some(selection)) = win.get_selection() else { return; };
+                                                                    let selected = selection.to_string().as_string().unwrap_or_default();
+                                                                    let selected = selected.trim();
+                                                                    if selected.is_empty() || selection.range_count() == 0 {
+                                                                        return;
+                                                                    }
+                                                                    let Ok(range) = selection.get_range_at(0) else { return; };
+                                                                    let Ok(ancestor) = range.common_ancestor_container() else { return; };
+                                                                    if !layer.contains(Some(&ancestor)) {
+                                                                        return;
+                                                                    }
+                                                                    set_translation_source.set(selected.to_owned());
+                                                                    start_translation();
+                                                                }>{spans}</div>
                                                             }.into_any()
                                                         }}
                                                     </Show>
@@ -5549,6 +6258,7 @@ pub fn DocumentStudio(
                                                     </Show>
                                                 </Show>
                                             </div>
+                                            </div>
                                         }
                                     }).collect_view()}
                                 </div>
@@ -5608,6 +6318,154 @@ pub fn DocumentStudio(
                         </button>
                     </div>
                 </section>
+
+                <Show when=move || translation_open.get()>
+                    <aside class="translation-side-panel" role="region" aria-label=move || i18n.t("translation.title", "Translation")>
+                        <div class="drawer-header">
+                            <span>{move || i18n.t("translation.title", "Translation")}</span>
+                            <button type="button" class="mini-btn" title=move || i18n.t("common.close", "Close") on:click=move |_| {
+                                set_translation_open.set(false);
+                                tauri_api::storage_set("paperbat.translation.open", "false");
+                            }>{svg_icon(IC_X, 15, "currentColor")}</button>
+                        </div>
+                        <div class="translation-panel-content">
+                            <label class="translation-field translation-lang-field">
+                                <span>{move || i18n.t("translation.source_language", "Source language")}</span>
+                                <select aria-label=move || i18n.t("translation.source_language", "Source language") prop:value=move || translation_source_language.get() on:change=move |ev| {
+                                    let value = event_target_value(&ev);
+                                    set_translation_source_language.set(value.clone());
+                                    tauri_api::storage_set("paperbat.translation.source_language", &value);
+                                    clear_translation_response();
+                                }>
+                                    <option value="Auto detect">{move || i18n.t("translation.auto_detect", "Auto detect")}</option>
+                                    <option value="Arabic">"Arabic"</option>
+                                    <option value="English">"English"</option>
+                                    <option value="French">"French"</option>
+                                    <option value="German">"German"</option>
+                                    <option value="Spanish">"Spanish"</option>
+                                    <option value="Turkish">"Turkish"</option>
+                                    <option value="Persian">"Persian"</option>
+                                    <option value="Chinese">"Chinese"</option>
+                                    <option value="Japanese">"Japanese"</option>
+                                    <option value="Hindi">"Hindi"</option>
+                                </select>
+                            </label>
+                            <label class="translation-field translation-source-field">
+                                <span class="translation-field-header">
+                                    <span>{move || i18n.t("translation.source_text", "Source text")}</span>
+                                    <small class="translation-byte-count" dir="ltr">{move || format!("{} / 12,000 bytes", translation_source.with(|s| s.len()))}</small>
+                                </span>
+                                <textarea
+                                    node_ref=translation_source_ref
+                                    dir=move || match translation_source_language.get().as_str() {
+                                        "Arabic" | "Persian" => "rtl",
+                                        "Auto detect" => "auto",
+                                        _ => "ltr",
+                                    }
+                                    prop:value=move || translation_source.get()
+                                    placeholder=move || i18n.t("translation.source_placeholder", "Select PDF text, or type or paste text here")
+                                    on:input=move |ev| {
+                                        set_translation_source.set(event_target_value(&ev));
+                                        clear_translation_response();
+                                    }
+                                    on:keydown=move |ev: leptos::ev::KeyboardEvent| {
+                                        if ev.key() == "Enter" && (ev.ctrl_key() || ev.meta_key()) {
+                                            ev.prevent_default();
+                                            start_translation();
+                                        }
+                                    }
+                                ></textarea>
+                            </label>
+                            <div class="translation-panel-controls">
+                                <label class="translation-field">
+                                    <span>{move || i18n.t("translation.target_language", "Target language")}</span>
+                                    <select aria-label=move || i18n.t("translation.target_language", "Target language") prop:value=move || translation_language.get() on:change=move |ev| {
+                                        let value = event_target_value(&ev);
+                                        set_translation_language.set(value.clone());
+                                        tauri_api::storage_set("paperbat.translation.language", &value);
+                                        clear_translation_response();
+                                    }>
+                                        <option value="Arabic">"Arabic"</option>
+                                        <option value="English">"English"</option>
+                                        <option value="French">"French"</option>
+                                        <option value="German">"German"</option>
+                                        <option value="Spanish">"Spanish"</option>
+                                        <option value="Turkish">"Turkish"</option>
+                                        <option value="Persian">"Persian"</option>
+                                        <option value="Chinese">"Chinese"</option>
+                                        <option value="Japanese">"Japanese"</option>
+                                        <option value="Hindi">"Hindi"</option>
+                                    </select>
+                                </label>
+                                <label class="translation-field">
+                                    <span>{move || i18n.t("translation.provider", "Provider")}</span>
+                                    <select aria-label=move || i18n.t("translation.provider", "Provider") prop:value=move || translation_provider.get() on:change=move |ev| {
+                                        let value = event_target_value(&ev);
+                                        set_translation_provider.set(value.clone());
+                                        tauri_api::storage_set("paperbat.translation.provider", &value);
+                                        clear_translation_response();
+                                    }>
+                                        <option value="gemini">"Gemini"</option>
+                                        <option value="local">"Local"</option>
+                                    </select>
+                                </label>
+                            </div>
+                            <div class="translation-panel-actions-row">
+                                <div class="translation-panel-actions">
+                                    <button type="button" class="btn btn-primary" disabled=move || translation_busy.get() || translation_source.with(|s| s.trim().is_empty()) on:click=move |_| start_translation()>
+                                        {move || i18n.t("translation.translate", "Translate")}
+                                    </button>
+                                    <button type="button" class="btn" on:click=move |_| {
+                                        set_translation_source.set(String::new());
+                                        clear_translation_response();
+                                        if let Some(source) = translation_source_ref.get() {
+                                            let _ = source.focus();
+                                        }
+                                    }>{move || i18n.t("translation.clear", "Clear")}</button>
+                                </div>
+                                <small class="translation-hint">{move || i18n.t("translation.shortcut", "Ctrl+Enter to translate")}</small>
+                            </div>
+                            <Show when=move || translation_busy.get()>
+                                <p class="translation-panel-status" role="status">{move || i18n.t("translation.loading", "Translating…")}</p>
+                            </Show>
+                            <Show when=move || translation_error.with(Option::is_some)>
+                                <p class="translation-panel-error" role="alert">{move || translation_error.get().unwrap_or_default()}</p>
+                            </Show>
+                            <div class="translation-panel-result">
+                                <div class="translation-result-header">
+                                    <strong>{move || i18n.t("translation.result", "Translation")}</strong>
+                                    <button type="button" class="btn btn-sm" disabled=move || translation_result.with(Option::is_none) on:click=move |_| {
+                                        if let Some(value) = translation_result.get_untracked() {
+                                            if !copy_to_clipboard(&value.translation) {
+                                                set_translation_error.set(Some(i18n.t("translation.clipboard_error", "Clipboard access is unavailable.")));
+                                            }
+                                        }
+                                    }>{move || i18n.t("translation.copy", "Copy")}</button>
+                                </div>
+                                <div
+                                    class="translation-result-text"
+                                    dir=move || match translation_language.get().as_str() {
+                                        "Arabic" | "Persian" => "rtl",
+                                        _ => "auto",
+                                    }
+                                    aria-live="polite"
+                                >
+                                    {move || translation_result.with(|r| r.as_ref().map(|v| v.translation.clone()).unwrap_or_default())}
+                                </div>
+                                <Show when=move || translation_result.with(Option::is_some)>
+                                    <small>{move || translation_result.with(|r| r.as_ref().map(|v| {
+                                        let provider = if v.provider_used == "local" { "Local" } else { "Gemini" };
+                                        if let Some(reason) = &v.fallback_reason {
+                                            format!("{provider} · {reason} {}", i18n.t("translation.fallback", "Using Local instead."))
+                                        } else {
+                                            provider.to_string()
+                                        }
+                                    }).unwrap_or_default())}</small>
+                                </Show>
+                            </div>
+                        </div>
+                    </aside>
+                </Show>
 
                 // 5. Right Expandable Inspector Drawer (resizable)
                 <Show when=move || right_tab.with(Option::is_some)>

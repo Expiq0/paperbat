@@ -573,6 +573,102 @@ pub async fn render_page(path: &str, page: u32, scale: f32) -> Result<RenderedPa
     .await
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub struct TranslationResult {
+    pub translation: String,
+    pub provider_used: String,
+    pub fallback_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct TranslationSettingsView {
+    pub local_base_url: String,
+    pub local_model: String,
+    pub gemini_key_source: String,
+    pub local_key_source: String,
+}
+
+pub async fn get_translation_settings() -> Result<TranslationSettingsView, String> {
+    tauri_invoke("cmd_get_translation_settings", &serde_json::json!({})).await
+}
+
+pub async fn save_translation_settings(
+    gemini_api_key: Option<&str>, local_base_url: Option<&str>, local_api_key: Option<&str>, local_model: Option<&str>,
+) -> Result<TranslationSettingsView, String> {
+    tauri_invoke("cmd_save_translation_settings", &serde_json::json!({ "update": {
+        "gemini_api_key": gemini_api_key, "local_base_url": local_base_url,
+        "local_api_key": local_api_key, "local_model": local_model,
+    }})).await
+}
+
+pub async fn list_local_translation_models(base_url: &str, api_key: Option<&str>) -> Result<Vec<String>, String> {
+    tauri_invoke("list_local_translation_models", &serde_json::json!({
+        "baseUrl": base_url, "apiKey": api_key,
+    })).await
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TranslationBlockInput {
+    pub id: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct TranslationBlockOutput {
+    pub id: String,
+    pub result: Option<TranslationResult>,
+    pub error: Option<String>,
+}
+
+pub async fn translate_blocks(
+    document_id: &str,
+    page: u32,
+    job_id: &str,
+    source_language: &str,
+    target_language: &str,
+    provider: &str,
+    blocks: &[TranslationBlockInput],
+) -> Result<Vec<TranslationBlockOutput>, String> {
+    tauri_invoke(
+        "cmd_translate_blocks",
+        &serde_json::json!({
+            "documentId": document_id,
+            "page": page,
+            "jobId": job_id,
+            "sourceLanguage": source_language,
+            "targetLanguage": target_language,
+            "provider": provider,
+            "blocks": blocks,
+        }),
+    ).await
+}
+
+pub async fn cancel_translation_job(job_id: &str) -> Result<(), String> {
+    tauri_invoke_unit("cmd_cancel_translation_job", &serde_json::json!({ "jobId": job_id })).await
+}
+
+pub async fn finish_translation_job(job_id: &str) -> Result<(), String> {
+    tauri_invoke_unit("cmd_finish_translation_job", &serde_json::json!({ "jobId": job_id })).await
+}
+
+pub async fn translate_selection(
+    text: &str,
+    source_language: &str,
+    target_language: &str,
+    provider: &str,
+) -> Result<TranslationResult, String> {
+    tauri_invoke(
+        "cmd_translate_selection",
+        &serde_json::json!({
+            "text": text,
+            "sourceLanguage": source_language,
+            "targetLanguage": target_language,
+            "provider": provider,
+        }),
+    )
+    .await
+}
+
 pub async fn extract_text(path: &str, pages: Option<&str>) -> Result<String, String> {
     tauri_invoke(
         "cmd_extract_text",
@@ -942,6 +1038,13 @@ pub async fn inspect_page_elements(path: &str, page: u32) -> Result<PageEditable
         &serde_json::json!({ "path": path, "page": page }),
     )
     .await
+}
+
+pub async fn inspect_page_translation_blocks(path: &str, page: u32) -> Result<PageEditableContent, String> {
+    tauri_invoke(
+        "cmd_inspect_page_translation_blocks",
+        &serde_json::json!({ "path": path, "page": page }),
+    ).await
 }
 
 #[allow(clippy::too_many_arguments)]

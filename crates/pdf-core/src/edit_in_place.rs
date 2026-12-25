@@ -927,6 +927,7 @@ fn inspect_page_internal(
     doc: &Document,
     page_id: ObjectId,
     page_1based: u32,
+    translation_layout: bool,
 ) -> Result<(PageEditableContent, Vec<MergedLineBlock>)> {
     let vb = page_visible_box(doc, page_id);
     let rotation = page_rotation(doc, page_id);
@@ -1336,7 +1337,10 @@ fn inspect_page_internal(
                         && t.chars()
                             .all(|c| matches!(c, '.' | ' ' | '\u{2026}' | '\u{2024}' | '\u{00B7}'))
                 };
-                let max_gap_em = if is_dot_leader(&run.text)
+                let max_gap_em = if translation_layout {
+                    // Nearby table cells and comparison columns must remain independent.
+                    0.8
+                } else if is_dot_leader(&run.text)
                     || is_dot_leader(&cur.text)
                     || cur.text.trim_end().ends_with("..")
                 {
@@ -1572,7 +1576,23 @@ pub fn inspect_page_elements(path: &Path, page_1based: u32) -> Result<PageEditab
         });
     };
 
-    let (content, _) = inspect_page_internal(&doc, page_id, page_1based)?;
+    let (content, _) = inspect_page_internal(&doc, page_id, page_1based, false)?;
+    Ok(content)
+}
+
+/// Extract text using a tighter horizontal join so neighboring table cells and
+/// comparison columns can be translated independently.
+pub fn inspect_page_translation_blocks(
+    path: &Path,
+    page_1based: u32,
+) -> Result<PageEditableContent> {
+    let doc = Document::load(path)?;
+    let pages = doc.get_pages();
+    let total = pages.len() as u32;
+    let Some(&page_id) = pages.get(&page_1based) else {
+        return Err(PdfError::PageOutOfRange { page: page_1based, total });
+    };
+    let (content, _) = inspect_page_internal(&doc, page_id, page_1based, true)?;
     Ok(content)
 }
 
@@ -2319,7 +2339,7 @@ pub fn edit_text_block_styled(
     let vb = page_visible_box(&doc, page_id);
     let rotation = page_rotation(&doc, page_id);
 
-    let (_, merged_lines) = inspect_page_internal(&doc, page_id, page_1based)?;
+    let (_, merged_lines) = inspect_page_internal(&doc, page_id, page_1based, false)?;
     let (col_x0, col_x1) = compute_page_content_x_bounds(&merged_lines, Some(op_index), vb);
     let target_block = merged_lines
         .into_iter()
@@ -2625,7 +2645,7 @@ pub fn find_and_replace_text(
             continue;
         };
 
-        let pre_lines: Vec<MergedLineBlock> = inspect_page_internal(&doc, page_id, p)
+        let pre_lines: Vec<MergedLineBlock> = inspect_page_internal(&doc, page_id, p, false)
             .map(|(_, lines)| lines)
             .unwrap_or_default();
         let before_occ: usize = pre_lines
@@ -2656,7 +2676,7 @@ pub fn find_and_replace_text(
 
         // Fallback (or remainder pass): rewrite any merged logical text lines still containing `find`
         // cleanly in-place, preserving original font encoding or embedding a Type0 Unicode fallback.
-        let Ok((_, merged_lines)) = inspect_page_internal(&doc, page_id, p) else {
+        let Ok((_, merged_lines)) = inspect_page_internal(&doc, page_id, p, false) else {
             continue;
         };
         let matching: Vec<MergedLineBlock> = merged_lines

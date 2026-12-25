@@ -2,6 +2,7 @@
 
 mod printing;
 mod scanner;
+mod translation;
 mod updater;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -16,7 +17,8 @@ use pdf_core::{
     docx_to_pdf, edit_text_block_styled, export_pages_to_images, export_to_docx, export_to_html,
     export_to_markdown, extract_text, fill_form_fields, find_and_replace_text, images_to_pdf,
     insert_blank_page, insert_file_pages_after, insert_image_on_page, inspect_page_elements,
-    inspect_pdf, inspect_signatures, list_bookmarks, list_form_fields, list_system_fonts,
+    inspect_page_translation_blocks, inspect_pdf, inspect_signatures, list_bookmarks,
+    list_form_fields, list_system_fonts,
     merge_pdfs, parse_page_ranges, preflight_audit, protect_pdf, read_image_preview_png,
     reorder_and_transform, replace_pdf_image, requires_password, sanitize_metadata, search_text,
     split_pdf, stamp_signature_png_pages, summarize_pdf, unlock_pdf, update_metadata,
@@ -934,6 +936,14 @@ async fn cmd_inspect_page_elements(path: String, page: u32) -> Result<PageEditab
 }
 
 #[tauri::command]
+async fn cmd_inspect_page_translation_blocks(path: String, page: u32) -> Result<PageEditableContent, String> {
+    tauri::async_runtime::spawn_blocking(move || inspect_page_translation_blocks(&PathBuf::from(path), page))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 #[allow(clippy::too_many_arguments)]
 async fn cmd_edit_text_block(
     input: String,
@@ -1389,6 +1399,13 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             cmd_get_startup_files,
+            translation::cmd_translate_selection,
+            translation::cmd_get_translation_settings,
+            translation::cmd_save_translation_settings,
+            translation::list_local_translation_models,
+            translation::cmd_translate_blocks,
+            translation::cmd_cancel_translation_job,
+            translation::cmd_finish_translation_job,
             cmd_toggle_fullscreen,
             cmd_update_metadata,
             cmd_quit_app,
@@ -1436,6 +1453,7 @@ pub fn run() {
             cmd_insert_image_on_page,
             cmd_read_image_preview,
             cmd_inspect_page_elements,
+            cmd_inspect_page_translation_blocks,
             cmd_edit_text_block,
             cmd_list_system_fonts,
             cmd_check_default_pdf_app,
