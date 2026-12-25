@@ -7,6 +7,17 @@
 </p>
 
 <p align="center"><b>Free, 100% offline Adobe Acrobat alternative — Desktop PDF Studio, CLI &amp; 22-Tool MCP Server in pure Rust.</b></p>
+<br>
+
+<blockquote>
+  <p><b>Expiq0 Edition (v1.1.4) Highlights:</b></p>
+  <ul>
+    <li><b>Local &amp; Online AI Translation:</b> Built-in translation settings, <b>inline translation</b>, and smoother text selection UX supporting both local (offline) and online AI translation workflows.</li>
+    <li><b>Windows x64 Releases:</b> <a href="https://github.com/Expiq0/paperbat/releases/latest">Paperbat_1.1.4_x64-setup.exe</a> (installer), <a href="https://github.com/Expiq0/paperbat/releases/latest">Paperbat-Portable.exe</a> (portable), and <a href="https://github.com/Expiq0/paperbat/releases/latest">paperbat-cli.exe</a> (CLI).</li>
+  </ul>
+</blockquote>
+
+<br>
 
 <p align="center">
   <a href="https://github.com/TargetZero1/paperbat/releases/latest"><img src="https://img.shields.io/github/v/release/TargetZero1/paperbat?color=e5484d&amp;label=release" alt="Release"></a>
