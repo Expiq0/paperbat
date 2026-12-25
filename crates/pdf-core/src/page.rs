@@ -59,24 +59,31 @@ pub(crate) fn displayed_to_user(doc: &Document, page_id: ObjectId) -> [f32; 6] {
     }
 }
 
-/// Page content ready to be drawn on: the original is isolated, a `q` is open and coordinates
-/// are in displayed page space. The caller appends its operations and one closing `Q`.
-pub(crate) fn begin_overlay(doc: &Document, page_id: ObjectId) -> Result<Content<Vec<Operation>>> {
-    let original = doc.get_and_decode_page_content(page_id)?.operations;
-    let mut operations = Vec::with_capacity(original.len() + 8);
-    operations.push(Operation::new("q", vec![]));
+/// Wrap existing page operations in a balanced `q ... Q` pair so appended user-space
+/// drawing operations always start with an identity transformation matrix.
+pub(crate) fn isolate_user_space(ops: Vec<Operation>) -> Vec<Operation> {
+    let mut out = Vec::with_capacity(ops.len() + 4);
+    out.push(Operation::new("q", vec![]));
     let mut depth = 0usize;
-    for op in original {
+    for op in ops {
         match op.operator.as_str() {
             "q" => depth += 1,
-            // Unbalanced `Q`: it would close the isolating `q`.
             "Q" if depth == 0 => continue,
             "Q" => depth -= 1,
             _ => {}
         }
-        operations.push(op);
+        out.push(op);
     }
-    operations.extend((0..=depth).map(|_| Operation::new("Q", vec![])));
+    out.extend((0..=depth).map(|_| Operation::new("Q", vec![])));
+    out
+}
+
+/// Page content ready to be drawn on: the original is isolated, a `q` is open and coordinates
+/// are in displayed page space. The caller appends its operations and one closing `Q`.
+pub(crate) fn begin_overlay(doc: &Document, page_id: ObjectId) -> Result<Content<Vec<Operation>>> {
+    let original = doc.get_and_decode_page_content(page_id)?.operations;
+    let mut operations = isolate_user_space(original);
+    operations.reserve(4);
     operations.push(Operation::new("q", vec![]));
     let matrix = displayed_to_user(doc, page_id);
     operations.push(Operation::new(

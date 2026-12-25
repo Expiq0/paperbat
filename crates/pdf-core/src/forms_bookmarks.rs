@@ -1,4 +1,4 @@
-use crate::page::{begin_overlay, displayed_size, on_states, standalone_page};
+use crate::page::{begin_overlay, displayed_size, on_states, standalone_page, winansi};
 use crate::{NormalizedRect, PdfError, Result, split_pdf};
 use flate2::{Compression, write::ZlibEncoder};
 use image::{ColorType, codecs::jpeg::JpegEncoder};
@@ -334,6 +334,7 @@ struct DiscoveredField {
     full_name: String,
     partial_name: String,
     raw_ft: String,
+    ff: i64,
     field_type: String,
     value: String,
     read_only: bool,
@@ -462,6 +463,7 @@ fn walk_form_field(
         partial_name: partial,
         field_type: field_type_label(&raw_ft),
         raw_ft,
+        ff,
         value,
         read_only,
     });
@@ -505,6 +507,137 @@ pub fn list_form_fields(path: &Path) -> Result<Vec<FormFieldInfo>> {
             read_only: f.read_only,
         })
         .collect())
+}
+
+fn parse_da_font_size(da: &str) -> Option<f32> {
+    let tokens: Vec<&str> = da.split_whitespace().collect();
+    for pair in tokens.windows(2) {
+        if pair[1] == "Tf"
+            && let Ok(sz) = pair[0].parse::<f32>()
+        {
+            return Some(sz);
+        }
+    }
+    None
+}
+
+fn wrap_field_lines(text: &str, max_width: f32, font_size: f32) -> Vec<String> {
+    let approx_char_w = (font_size * 0.52).max(1.0);
+    let max_chars = (max_width / approx_char_w).floor().max(1.0) as usize;
+    let mut out = Vec::new();
+    for para in text.replace('\r', "").split('\n') {
+        if para.is_empty() {
+            out.push(String::new());
+            continue;
+        }
+        let mut current = String::new();
+        for word in para.split_whitespace() {
+            if current.is_empty() {
+                current.push_str(word);
+            } else if current.chars().count() + 1 + word.chars().count() <= max_chars {
+                current.push(' ');
+                current.push_str(word);
+            } else {
+                out.push(current);
+                current = word.to_string();
+            }
+        }
+        if !current.is_empty() {
+            out.push(current);
+        }
+    }
+    if out.is_empty() {
+        out.push(String::new());
+    }
+    out
+}
+
+fn build_text_field_appearance(
+    doc: &mut Document,
+    widget_w: f32,
+    widget_h: f32,
+    value: &str,
+    da_size: Option<f32>,
+    multiline: bool,
+) -> Result<ObjectId> {
+    let font_size = match da_size {
+        Some(sz) if sz > 0.5 => sz.clamp(5.0, 24.0),
+        _ if multiline => (widget_h * 0.5).clamp(6.0, 10.0),
+        _ => (widget_h * 0.62).clamp(7.0, 12.0),
+    };
+    let font_dict = dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "Helvetica",
+        "Encoding" => "WinAnsiEncoding",
+    };
+    let font_id = doc.add_object(font_dict);
+    let resources = dictionary! {
+        "Font" => dictionary! { "Helv" => font_id },
+    };
+
+    let mut ops = vec![
+        Operation::new("q", vec![]),
+        Operation::new(
+            "re",
+            vec![0.into(), 0.into(), widget_w.into(), widget_h.into()],
+        ),
+        Operation::new("W", vec![]),
+        Operation::new("n", vec![]),
+        Operation::new("BT", vec![]),
+        Operation::new("rg", vec![0.08.into(), 0.08.into(), 0.1.into()]),
+        Operation::new("Tf", vec![Object::Name(b"Helv".to_vec()), font_size.into()]),
+    ];
+
+    if multiline {
+        let leading = font_size * 1.22;
+        let lines = wrap_field_lines(value, (widget_w - 4.0).max(10.0), font_size);
+        let start_y = (widget_h - font_size - 2.0).max(2.0);
+        ops.push(Operation::new("TL", vec![leading.into()]));
+        ops.push(Operation::new("Td", vec![2.0.into(), start_y.into()]));
+        for (idx, line) in lines.iter().enumerate() {
+            if idx > 0 {
+                ops.push(Operation::new("T*", vec![]));
+            }
+            ops.push(Operation::new("Tj", vec![winansi(line)]));
+        }
+    } else {
+        let clean = value.replace(['\r', '\n'], " ");
+        let y = ((widget_h - font_size * 0.72) * 0.5).max(1.5);
+        ops.push(Operation::new("Td", vec![2.0.into(), y.into()]));
+        ops.push(Operation::new("Tj", vec![winansi(clean)]));
+    }
+
+    ops.push(Operation::new("ET", vec![]));
+    ops.push(Operation::new("Q", vec![]));
+
+    let encoded = Content { operations: ops }.encode()?;
+    let stream_dict = dictionary! {
+        "Type" => "XObject",
+        "Subtype" => "Form",
+        "FormType" => 1,
+        "BBox" => vec![0.into(), 0.into(), widget_w.into(), widget_h.into()],
+        "Resources" => resources,
+    };
+    Ok(doc.add_object(Stream::new(stream_dict, encoded)))
+}
+
+fn widget_rect_dims(doc: &Document, id: ObjectId) -> Option<(f32, f32)> {
+    let dict = doc.get_dictionary(id).ok()?;
+    let arr = dict.get(b"Rect").ok().and_then(|o| resolve_array(doc, o))?;
+    if arr.len() != 4 {
+        return None;
+    }
+    let nums: Vec<f32> = arr
+        .iter()
+        .filter_map(|o| resolve_obj(doc, o).and_then(num_from_obj))
+        .collect();
+    if nums.len() != 4 {
+        return None;
+    }
+    let w = (nums[2] - nums[0]).abs();
+    let h = (nums[3] - nums[1]).abs();
+    (w >= 2.0 && h >= 2.0).then_some((w, h))
 }
 
 /// Fill matching `/AcroForm` fields (text, choice, button) and set `/NeedAppearances true`
@@ -573,6 +706,18 @@ pub fn fill_form_fields(
                 }
             }
         } else {
+            let field_da = doc
+                .get_dictionary(field_id)
+                .ok()
+                .and_then(|d| d.get(b"DA").ok())
+                .and_then(|o| resolve_obj(&doc, o))
+                .and_then(|o| match o {
+                    Object::String(bytes, _) => Some(decode_pdf_string(bytes)),
+                    _ => None,
+                });
+            let multiline = (field.ff & (1 << 12)) != 0;
+            let synthesize_ap = matches!(field.raw_ft.as_str(), "Tx" | "Ch") && !new_val.is_empty();
+
             if let Ok(dict) = doc.get_object_mut(field_id).and_then(Object::as_dict_mut) {
                 dict.set("V", lopdf::text_string(new_val));
                 dict.remove(b"AP");
@@ -581,6 +726,40 @@ pub fn fill_form_fields(
             for &kid_id in &field.widget_kid_ids {
                 if let Ok(kdict) = doc.get_object_mut(kid_id).and_then(Object::as_dict_mut) {
                     kdict.remove(b"AP");
+                }
+            }
+
+            if synthesize_ap {
+                let mut widget_ids: Vec<ObjectId> = Vec::new();
+                if widget_rect_dims(&doc, field_id).is_some() {
+                    widget_ids.push(field_id);
+                }
+                for &kid_id in &field.widget_kid_ids {
+                    if !widget_ids.contains(&kid_id) && widget_rect_dims(&doc, kid_id).is_some() {
+                        widget_ids.push(kid_id);
+                    }
+                }
+                for wid in widget_ids {
+                    let Some((w, h)) = widget_rect_dims(&doc, wid) else {
+                        continue;
+                    };
+                    let da_size = doc
+                        .get_dictionary(wid)
+                        .ok()
+                        .and_then(|d| d.get(b"DA").ok())
+                        .and_then(|o| resolve_obj(&doc, o))
+                        .and_then(|o| match o {
+                            Object::String(bytes, _) => Some(decode_pdf_string(bytes)),
+                            _ => None,
+                        })
+                        .or_else(|| field_da.clone())
+                        .and_then(|da| parse_da_font_size(&da));
+                    if let Ok(ap_id) =
+                        build_text_field_appearance(&mut doc, w, h, new_val, da_size, multiline)
+                        && let Ok(wdict) = doc.get_object_mut(wid).and_then(Object::as_dict_mut)
+                    {
+                        wdict.set("AP", Object::Dictionary(dictionary! { "N" => ap_id }));
+                    }
                 }
             }
         }
@@ -1093,10 +1272,15 @@ pub fn insert_image_on_page(
 
     let (page_w, page_h) = displayed_size(&doc, page_id);
 
-    let w_pt = rect.width.clamp(0.02, 1.0) * page_w;
-    let h_pt = rect.height.clamp(0.02, 1.0) * page_h;
-    let x_pt = rect.x.clamp(0.0, 1.0) * page_w;
-    let y_pt = (page_h - rect.y.clamp(0.0, 1.0) * page_h - h_pt).max(0.0);
+    let box_w = rect.width.clamp(0.005, 1.0) * page_w;
+    let box_h = rect.height.clamp(0.005, 1.0) * page_h;
+    let box_x = rect.x.clamp(0.0, 1.0) * page_w;
+    let box_y = (page_h - rect.y.clamp(0.0, 1.0) * page_h - box_h).max(0.0);
+    let scale = (box_w / img_w as f32).min(box_h / img_h as f32);
+    let w_pt = (img_w as f32 * scale).max(1.0);
+    let h_pt = (img_h as f32 * scale).max(1.0);
+    let x_pt = box_x + (box_w - w_pt) * 0.5;
+    let y_pt = box_y + (box_h - h_pt) * 0.5;
 
     let mut content = begin_overlay(&doc, page_id)?;
     content.operations.push(Operation::new(
@@ -1119,4 +1303,25 @@ pub fn insert_image_on_page(
     doc.change_page_content(page_id, content.encode()?)?;
     crate::save_doc_atomic(&mut doc, output)?;
     Ok(())
+}
+
+/// Decode an image file and encode a bounded PNG preview for live placement overlays.
+pub fn read_image_preview_png(path: &Path, max_dim: u32) -> Result<(Vec<u8>, u32, u32)> {
+    let img = image::open(path)?;
+    let (orig_w, orig_h) = (img.width(), img.height());
+    if orig_w == 0 || orig_h == 0 {
+        return Err(PdfError::InvalidInput("Image has zero dimensions".into()));
+    }
+    let cap = max_dim.max(32);
+    let preview = if orig_w > cap || orig_h > cap {
+        img.thumbnail(cap, cap)
+    } else {
+        img
+    };
+    let mut png_bytes = Vec::new();
+    preview.write_to(
+        &mut std::io::Cursor::new(&mut png_bytes),
+        image::ImageFormat::Png,
+    )?;
+    Ok((png_bytes, orig_w, orig_h))
 }

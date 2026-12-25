@@ -14,9 +14,15 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 pdf-core.workspace = true
-tauri = { version = "2.13", features = ["tray-icon", "image-png"] }
+tauri = { version = "2.13", features = [] }
 tauri-plugin-dialog = "2.9"
-tauri-plugin-single-instance = "2.5"
 serde.workspace = true
 serde_json.workspace = true
 base64.workspace = true
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+tauri = { version = "2.13", features = ["tray-icon", "image-png"] }
+tauri-plugin-single-instance = "2.5"
+reqwest = { version = "0.13", default-features = false, features = ["native-tls", "json", "stream"] }
+sha2 = "0.11"
+futures-util = "0.3"

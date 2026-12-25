@@ -8,9 +8,10 @@ use pdf_core::{
     NormalizedRect, add_header_footer_bates, add_watermark, burst_pdf, compare_pdfs, compress_pdf,
     create_sample_pdf, crop_pages, export_pages_to_images, export_to_docx, export_to_html,
     export_to_markdown, extract_text, fill_form_fields, images_to_pdf, insert_blank_page,
-    insert_image_on_page, inspect_pdf, list_bookmarks, list_form_fields, merge_pdfs,
-    parse_page_ranges, preflight_audit, protect_pdf, rotate_pages, sanitize_metadata, search_text,
-    split_pdf, stamp_signature_png, summarize_pdf, unlock_pdf,
+    insert_file_pages_after, insert_image_on_page, inspect_pdf, inspect_signatures, list_bookmarks,
+    list_form_fields, merge_pdfs, parse_page_ranges, preflight_audit, protect_pdf, rotate_pages,
+    sanitize_metadata, search_text, split_pdf, stamp_signature_png_pages, summarize_pdf,
+    unlock_pdf,
 };
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -114,6 +115,16 @@ enum Commands {
         #[arg(short, long)]
         output: PathBuf,
     },
+    /// Insert all pages from a PDF, Word (.docx), or image after the given 1-based page (0 inserts at start)
+    InsertFile {
+        input: PathBuf,
+        #[arg(long)]
+        file: PathBuf,
+        #[arg(long, default_value_t = 0)]
+        after: u32,
+        #[arg(short, long)]
+        output: PathBuf,
+    },
     /// Insert an image (PNG, JPEG, WebP) onto a PDF page
     InsertImage {
         input: PathBuf,
@@ -140,13 +151,16 @@ enum Commands {
         #[arg(long, value_enum, default_value = "balanced")]
         preset: CliPreset,
     },
-    /// Stamp a transparent PNG signature onto a PDF page
+    /// Stamp a transparent PNG signature onto one or more PDF pages
     Sign {
         input: PathBuf,
         #[arg(long)]
         signature: PathBuf,
         #[arg(long, default_value_t = 1)]
         page: u32,
+        /// Optional page list or range (e.g. "1,3-5" or "all")
+        #[arg(long)]
+        pages: Option<String>,
         #[arg(long, default_value_t = 0.60)]
         x: f32,
         #[arg(long, default_value_t = 0.80)]
@@ -157,6 +171,12 @@ enum Commands {
         height: f32,
         #[arg(short, long)]
         output: PathBuf,
+    },
+    /// Inspect digital signature fields, certificate details, and byte-range digest integrity
+    Signatures {
+        input: PathBuf,
+        #[arg(long)]
+        json: bool,
     },
     /// Export PDF pages as PNG or JPEG images using pure-Rust hayro rendering
     ToImages {
@@ -431,6 +451,19 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 output.display()
             );
         }
+        Commands::InsertFile {
+            input,
+            file,
+            after,
+            output,
+        } => {
+            let inserted = insert_file_pages_after(&input, &file, after, &output)?;
+            println!(
+                "Inserted {inserted} page(s) from {} -> {}",
+                file.display(),
+                output.display()
+            );
+        }
         Commands::InsertImage {
             input,
             image,
@@ -474,6 +507,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             input,
             signature,
             page,
+            pages,
             x,
             y,
             width,
@@ -481,9 +515,20 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             output,
         } => {
             let sig_bytes = std::fs::read(&signature)?;
-            stamp_signature_png(
+            let target_pages = match pages.as_deref() {
+                Some(spec) if spec.trim().eq_ignore_ascii_case("all") => {
+                    let meta = inspect_pdf(&input)?;
+                    (1..=meta.page_count).collect::<Vec<_>>()
+                }
+                Some(spec) => {
+                    let meta = inspect_pdf(&input)?;
+                    parse_page_ranges(spec, meta.page_count)?
+                }
+                None => vec![page],
+            };
+            stamp_signature_png_pages(
                 &input,
-                page,
+                &target_pages,
                 &sig_bytes,
                 NormalizedRect {
                     x,
@@ -493,7 +538,51 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 },
                 &output,
             )?;
-            println!("Stamped signature on page {page} -> {}", output.display());
+            println!(
+                "Stamped signature on {} page(s) -> {}",
+                target_pages.len(),
+                output.display()
+            );
+        }
+        Commands::Signatures { input, json } => {
+            let sigs = inspect_signatures(&input)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&sigs)?);
+            } else if sigs.is_empty() {
+                println!("No digital signature fields found in {}", input.display());
+            } else {
+                for s in &sigs {
+                    println!(
+                        "{} (page {}): {} - {}",
+                        s.field_name,
+                        s.page.map(|p| p.to_string()).unwrap_or_else(|| "?".into()),
+                        s.integrity_status,
+                        s.integrity_detail
+                    );
+                    if let Some(ref signer) = s.signer_name {
+                        println!("  Signer: {signer}");
+                    }
+                    if let Some(ref reason) = s.reason {
+                        println!("  Reason: {reason}");
+                    }
+                    if let Some(ref loc) = s.location {
+                        println!("  Location: {loc}");
+                    }
+                    if let Some(ref time) = s.signing_time {
+                        println!("  Time: {time}");
+                    }
+                    if let Some(ref cert) = s.certificate {
+                        println!("  Subject: {}", cert.subject);
+                        println!("  Issuer: {}", cert.issuer);
+                        println!("  Valid: {} to {}", cert.not_before, cert.not_after);
+                        println!(
+                            "  Digest: {} | Alg: {}",
+                            cert.digest_algorithm, cert.signature_algorithm
+                        );
+                        println!("  SHA-256: {}", cert.sha256_fingerprint);
+                    }
+                }
+            }
         }
         Commands::ToImages {
             input,

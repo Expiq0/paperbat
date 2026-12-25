@@ -108,7 +108,7 @@ pub fn render_page_png(path: &Path, page_1based: u32, scale: f32) -> Result<Rend
 }
 
 const MAX_CACHED_DOCS: usize = 4;
-const MAX_CACHED_PAGES: usize = 64;
+const MAX_CACHED_PAGES: usize = 200;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct DocKey {

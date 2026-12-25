@@ -130,7 +130,11 @@ pub fn PdfSpacesView(
         set_cross_hits.set(Vec::new());
         on_status.run((
             StatusKind::Ok,
-            format!("Created PDF Space \"{name_for_status}\"."),
+            i18n.tf(
+                "spaces.status_created",
+                "Created PDF Space \"{name}\".",
+                &[("name", &name_for_status)],
+            ),
         ));
     };
 
@@ -153,7 +157,14 @@ pub fn PdfSpacesView(
                 set_active_space_id.set(fallback);
             }
             set_cross_hits.set(Vec::new());
-            on_status.run((StatusKind::Ok, format!("Deleted PDF Space \"{name}\".")));
+            on_status.run((
+                StatusKind::Ok,
+                i18n.tf(
+                    "spaces.status_deleted",
+                    "Deleted PDF Space \"{name}\".",
+                    &[("name", &name)],
+                ),
+            ));
         }
     };
 
@@ -202,7 +213,11 @@ pub fn PdfSpacesView(
                 });
                 on_status.run((
                     StatusKind::Ok,
-                    format!("Added {added_len} PDF(s) to your local PDF Space."),
+                    i18n.tf(
+                        "spaces.status_added",
+                        "Added {count} PDF(s) to your local PDF Space.",
+                        &[("count", &added_len.to_string())],
+                    ),
                 ));
             } else if let Some(err) = first_err {
                 on_status.run((StatusKind::Err, err));
@@ -229,7 +244,11 @@ pub fn PdfSpacesView(
                     });
                     on_status.run((
                         StatusKind::Ok,
-                        format!("Generated summary for {file_name}."),
+                        i18n.tf(
+                            "spaces.status_summary_one",
+                            "Generated summary for {name}.",
+                            &[("name", &file_name)],
+                        ),
                     ));
                 }
                 Err(err) => on_status.run((StatusKind::Err, err)),
@@ -275,7 +294,11 @@ pub fn PdfSpacesView(
                 });
                 on_status.run((
                     StatusKind::Ok,
-                    format!("Generated summaries across {count} file(s)."),
+                    i18n.tf(
+                        "spaces.status_summary_all",
+                        "Generated summaries across {count} file(s).",
+                        &[("count", &count.to_string())],
+                    ),
                 ));
             } else if let Some(err) = failed {
                 on_status.run((StatusKind::Err, err));
@@ -325,7 +348,14 @@ pub fn PdfSpacesView(
             } else {
                 on_status.run((
                     StatusKind::Ok,
-                    format!("Found matches across {matched_docs} of {total} document(s)."),
+                    i18n.tf(
+                        "spaces.status_search_hits",
+                        "Found matches across {matched} of {total} document(s).",
+                        &[
+                            ("matched", &matched_docs.to_string()),
+                            ("total", &total.to_string()),
+                        ],
+                    ),
                 ));
             }
             set_busy.set(false);
@@ -337,7 +367,10 @@ pub fn PdfSpacesView(
         if current_files.len() < 2 {
             on_status.run((
                 StatusKind::Err,
-                "Add at least 2 PDFs to combine this PDF Space.".to_string(),
+                i18n.t(
+                    "spaces.err_need_two",
+                    "Add at least 2 PDFs to combine this PDF Space.",
+                ),
             ));
             return;
         }
@@ -355,7 +388,11 @@ pub fn PdfSpacesView(
                 Ok(count) => {
                     on_status.run((
                         StatusKind::Ok,
-                        format!("Combined PDF Space ({count} pages) -> {out}"),
+                        i18n.tf(
+                            "spaces.status_combined",
+                            "Combined PDF Space ({pages} pages) -> {out}",
+                            &[("pages", &count.to_string()), ("out", &out)],
+                        ),
                     ));
                     on_open_pdf.run(out);
                 }
@@ -412,7 +449,7 @@ pub fn PdfSpacesView(
 
                 // Space switcher + create new Space
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
-                    <div class="all-tools-pills" role="tablist" aria-label="PDF Spaces">
+                    <div class="all-tools-pills" role="tablist" aria-label=move || i18n.t("spaces.title", "PDF Spaces")>
                         {move || {
                             let list = spaces.get();
                             let multi = list.len() > 1;
@@ -423,6 +460,12 @@ pub fn PdfSpacesView(
                                     let sid_select = space.id.clone();
                                     let sid_delete = space.id.clone();
                                     let count = space.files.len();
+                                    let display_name = if space.id == "default-space" && space.name == "Default Space" {
+                                        i18n.t("spaces.default_name", "Default Space")
+                                    } else {
+                                        space.name.clone()
+                                    };
+                                    let del_aria = i18n.tf("spaces.delete_aria", "Delete space {name}", &[("name", &display_name)]);
                                     view! {
                                         <div style="display:inline-flex;align-items:center;gap:4px">
                                             <button
@@ -435,14 +478,14 @@ pub fn PdfSpacesView(
                                                     set_cross_hits.set(Vec::new());
                                                 }
                                             >
-                                                {format!("{} ({count})", space.name)}
+                                                {format!("{display_name} ({count})")}
                                             </button>
                                             {multi.then(|| view! {
                                                 <button
                                                     type="button"
                                                     class="mini-btn danger"
-                                                    title="Delete Space"
-                                                    aria-label=format!("Delete space {}", space.name)
+                                                    title=move || i18n.t("spaces.delete_space", "Delete Space")
+                                                    aria-label=del_aria
                                                     style="color:rgba(255,255,255,0.75)"
                                                     on:click=move |_| handle_delete_space(sid_delete.clone())
                                                 >
@@ -504,7 +547,7 @@ pub fn PdfSpacesView(
             </div>
 
             // Quick Stats Header
-            <div class="spaces-stats-grid" aria-label="PDF Space statistics">
+            <div class="spaces-stats-grid" aria-label=move || i18n.t("spaces.stats_aria", "PDF Space statistics")>
                 <div class="spaces-stat-card">
                     <div
                         class="spaces-stat-icon"
@@ -603,7 +646,7 @@ pub fn PdfSpacesView(
                                                     {svg_icon(IC_FILE, 15, "var(--crimson-text)")}
                                                     <strong style="color:var(--text)">{res.file}</strong>
                                                     <span class="all-tools-category-count">
-                                                        {format!("{hit_len} hit{}", if hit_len == 1 { "" } else { "s" })}
+                                                        {move || i18n.tf("spaces.hit_count", "{count} hit(s)", &[("count", &hit_len.to_string())])}
                                                     </span>
                                                 </div>
                                                 <button
@@ -622,7 +665,7 @@ pub fn PdfSpacesView(
                                                     view! {
                                                         <div class="space-hit-snippet">
                                                             <strong style="color:var(--text)">
-                                                                {format!("Page {}:", h.page_number)}
+                                                                {move || i18n.tf("common.page_n_colon", "Page {page}:", &[("page", &h.page_number.to_string())])}
                                                             </strong>
                                                             {format!(" \u{2026}{}\u{2026}", h.snippet)}
                                                         </div>
@@ -644,10 +687,15 @@ pub fn PdfSpacesView(
                         <h2>
                             {move || {
                                 let space = active_space.get();
+                                let display_name = if space.id == "default-space" && space.name == "Default Space" {
+                                    i18n.t("spaces.default_name", "Default Space")
+                                } else {
+                                    space.name
+                                };
                                 i18n.tf(
                                     "spaces.files_in",
                                     "Files in {name} ({count})",
-                                    &[("name", &space.name), ("count", &space.files.len().to_string())],
+                                    &[("name", &display_name), ("count", &space.files.len().to_string())],
                                 )
                             }}
                         </h2>
@@ -710,14 +758,10 @@ pub fn PdfSpacesView(
                                         let path_rm = f.meta.file_path.clone();
                                         let name_sum = f.meta.file_name.clone();
                                         let name_title = f.meta.file_name.clone();
-                                        let name_open_aria = format!("Open {}", f.meta.file_name);
-                                        let name_rm_aria = format!("Remove {}", f.meta.file_name);
-                                        let sub_line = format!(
-                                            "{} page{} · {}",
-                                            f.meta.page_count,
-                                            if f.meta.page_count == 1 { "" } else { "s" },
-                                            format_bytes(f.meta.file_size_bytes)
-                                        );
+                                        let name_open_aria = i18n.tf("spaces.open_aria", "Open {name}", &[("name", &f.meta.file_name)]);
+                                        let name_rm_aria = i18n.tf("spaces.remove_aria", "Remove {name}", &[("name", &f.meta.file_name)]);
+                                        let page_count_s = f.meta.page_count.to_string();
+                                        let size_s = format_bytes(f.meta.file_size_bytes);
                                         let summary = f.summary;
 
                                         view! {
@@ -729,14 +773,20 @@ pub fn PdfSpacesView(
                                                             <div class="recent-title" title=name_title>
                                                                 {f.meta.file_name}
                                                             </div>
-                                                            <div class="recent-sub">{sub_line}</div>
+                                                            <div class="recent-sub">
+                                                                {move || i18n.tf(
+                                                                    "spaces.file_meta",
+                                                                    "{pages} page(s) · {size}",
+                                                                    &[("pages", &page_count_s), ("size", &size_s)],
+                                                                )}
+                                                            </div>
                                                         </div>
                                                     </div>
                                                     <div style="display:flex;gap:3px;flex-shrink:0">
                                                         <button
                                                             type="button"
                                                             class="mini-btn"
-                                                            title="Summarize"
+                                                            title=move || i18n.t("spaces.summarize_one", "Summarize")
                                                             disabled=move || busy.get()
                                                             on:click=move |_| {
                                                                 handle_summarize_one(path_sum.clone(), name_sum.clone());
@@ -747,7 +797,7 @@ pub fn PdfSpacesView(
                                                         <button
                                                             type="button"
                                                             class="mini-btn"
-                                                            title="Open in tab"
+                                                            title=move || i18n.t("home.open_in_tab", "Open in tab")
                                                             aria-label=name_open_aria
                                                             on:click=move |_| on_open_pdf.run(path_open.clone())
                                                         >
@@ -756,7 +806,7 @@ pub fn PdfSpacesView(
                                                         <button
                                                             type="button"
                                                             class="mini-btn danger"
-                                                            title="Remove from space"
+                                                            title=move || i18n.t("spaces.remove_from_space", "Remove from space")
                                                             aria-label=name_rm_aria
                                                             on:click=move |_| {
                                                                 let sid = active_space_id.get_untracked();
@@ -774,13 +824,16 @@ pub fn PdfSpacesView(
                                                 </div>
 
                                                 {match summary {
-                                                    Some(sum) => view! {
+                                                    Some(sum) => {
+                                                        let words_s = sum.word_count.to_string();
+                                                        let mins_s = sum.estimated_read_minutes.to_string();
+                                                        view! {
                                                         <div class="space-summary-box">
                                                             <div class="space-summary-meta">
-                                                                {format!(
-                                                                    "{} words · ~{} min read",
-                                                                    sum.word_count,
-                                                                    sum.estimated_read_minutes
+                                                                {move || i18n.tf(
+                                                                    "spaces.read_meta",
+                                                                    "{words} words · ~{mins} min read",
+                                                                    &[("words", &words_s), ("mins", &mins_s)],
                                                                 )}
                                                             </div>
                                                             <ul class="space-summary-list">
@@ -791,12 +844,15 @@ pub fn PdfSpacesView(
                                                             </ul>
                                                         </div>
                                                     }
-                                                    .into_any(),
+                                                    .into_any()
+                                                    },
                                                     None => view! {
                                                         <div style="font-size:11.5px;color:var(--text-faint);padding-top:4px;border-top:1px solid var(--border-subtle)">
-                                                            "Click the sparkle icon or "
-                                                            <strong>"Summarize All"</strong>
-                                                            " above to extract key points."
+                                                            {move || i18n.tf(
+                                                                "spaces.empty_summary_hint",
+                                                                "Click the sparkle icon or {action} above to extract key points.",
+                                                                &[("action", &i18n.t("spaces.summarize_all", "Summarize All"))],
+                                                            )}
                                                         </div>
                                                     }
                                                     .into_any(),

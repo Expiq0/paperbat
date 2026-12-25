@@ -5,6 +5,7 @@ pub mod compress;
 pub mod convert;
 pub mod edit_in_place;
 pub mod export_docs;
+pub mod fonts;
 pub mod forms_bookmarks;
 pub mod inspect;
 pub mod organize;
@@ -85,24 +86,31 @@ pub(crate) fn write_atomic(
     Ok(())
 }
 
-pub use annotate::{RgbColor, add_highlight_rect, add_stamp, add_text_annotation, add_watermark};
+pub use annotate::{
+    AddTextOptions, RgbColor, add_highlight_rect, add_stamp, add_text_annotation,
+    add_text_annotation_rich, add_text_annotation_styled, add_watermark,
+};
 pub use compress::{CompressOptions, CompressPreset, CompressionReport, compress_pdf};
 pub use convert::{create_sample_pdf, docx_to_pdf, images_to_pdf};
 pub use edit_in_place::{
-    EditableImageBlock, EditableTextBlock, PageEditableContent, delete_pdf_image,
-    edit_text_block_in_place, find_and_replace_text, inspect_page_elements, replace_pdf_image,
+    EditableImageBlock, EditableTextBlock, PageEditableContent, TextEditStyle, delete_pdf_image,
+    edit_text_block_in_place, edit_text_block_styled, find_and_replace_text, inspect_page_elements,
+    replace_pdf_image,
 };
 pub use export_docs::{export_to_docx, export_to_html, export_to_markdown};
+pub use fonts::{SystemFontFamily, list_system_fonts};
 pub use forms_bookmarks::{
     BookmarkItem, FormFieldInfo, PreflightReport, burst_pdf, fill_form_fields, insert_blank_page,
     insert_image_on_page, list_bookmarks, list_form_fields, preflight_audit,
+    read_image_preview_png,
 };
 pub use inspect::{
     PageInfo, PdfMetadata, SearchHit, extract_text, inspect_pdf, requires_password, search_text,
     unlock_pdf,
 };
 pub use organize::{
-    PageTransform, merge_pdfs, parse_page_ranges, reorder_and_transform, rotate_pages, split_pdf,
+    PageTransform, insert_file_pages_after, merge_pdfs, parse_page_ranges, reorder_and_transform,
+    rotate_pages, split_pdf,
 };
 pub use pro_tools::{
     CompareReport, CropMargins, HeaderFooterConfig, NormPoint, PdfSummary, TemplateKind,
@@ -115,4 +123,7 @@ pub use render::{
     ImageExportFormat, PdfRenderCache, RenderCacheStats, RenderedPage, export_pages_to_images,
     render_page_png, render_page_png_from_bytes,
 };
-pub use sign::{NormalizedRect, stamp_signature_png};
+pub use sign::{
+    NormalizedRect, SignatureCertInfo, SignatureInfo, inspect_signatures, stamp_signature_png,
+    stamp_signature_png_pages,
+};

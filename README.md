@@ -13,7 +13,7 @@
   <img src="https://img.shields.io/badge/unsafe_code-forbid-34d399" alt="forbid(unsafe_code)">
   <img src="https://img.shields.io/badge/100%25%20offline-zero%20telemetry-22c55e" alt="100% Offline, Zero Telemetry">
   <img src="https://img.shields.io/badge/Rust-2024%20Edition-e05a3a" alt="Rust 2024">
-  <img src="https://img.shields.io/badge/Windows%20Installer-4.63%20MB-38bdf8" alt="4.63 MB Installer">
+  <img src="https://img.shields.io/badge/Windows%20Installer-5.43%20MB-38bdf8" alt="5.43 MB Installer">
   <img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT License">
 </p>
 
@@ -22,9 +22,9 @@
   <a href="#desktop-studio">Screenshots</a> ·
   <a href="#speed--footprint">Benchmarks</a> ·
   <a href="#install">Install</a> ·
-  <a href="#tools">34 Tools &amp; 22 MCP Tools</a> ·
+  <a href="#tools">36 Tools &amp; 22 MCP Tools</a> ·
   <a href="#security--sandboxing">Security</a> ·
-  <a href="#cli-quick-reference-30-subcommands">CLI</a> ·
+  <a href="#cli-quick-reference-32-subcommands">CLI</a> ·
   <a href="#architecture">Architecture</a>
 </p>
 
@@ -55,7 +55,7 @@ Not just a viewer: pure-Rust **Word (`.docx`), Markdown &amp; HTML export**, **0
 <td width="33%" valign="top">
 
 ### Humans &amp; AI Agents
-One `#![forbid(unsafe_code)]` Rust engine powers the **4.63 MB** Tauri 2 + pure-Rust Leptos WASM Desktop Studio (with Windows System Tray, pinch-to-zoom, Presentation Mode &amp; PDF Spaces), a **30-command CLI**, and a built-in **22-tool stdio MCP server** — 100% offline, zero accounts, zero telemetry.
+One `#![forbid(unsafe_code)]` Rust engine powers the **5.43 MB** Tauri 2 + pure-Rust Leptos WASM Desktop Studio (with Windows System Tray, native OS printing, zero-crate WIA/SANE scanning, continuous multi-page scroll, Word-ribbon text editor, system TTF font embedding, Default PDF App settings, pinch-to-zoom, Presentation Mode, and PDF Spaces), a **32-command CLI**, and a built-in **22-tool stdio MCP server**, 100% offline with zero accounts and zero telemetry.
 
 </td>
 </tr>
@@ -71,7 +71,7 @@ Most free PDF apps stop at viewing, merging, and simple annotations — leaving 
 - **Zero-dependency Office &amp; Web export (`15–17 ms`)**: convert PDFs directly to valid Office Open XML **Word (`.docx`)**, clean page-headed **Markdown (`.md`)**, standalone **HTML5 (`.html`)**, or **150 DPI PNG/JPEG** in pure Rust — no LibreOffice, no Python, no cloud API.
 - **Automated Print &amp; Archival Preflight (`0–100` score)**: audit unembedded fonts, low-resolution images, metadata leaks, encryption flags, and page-size mismatches from the Desktop UI, CI scripts (`--json`), or AI agents (`pdf_preflight`).
 - **Visual Pixel + Text Compare (Redline Diff)**: compare two revisions side-by-side to get an exact `% pixels changed` metric, added/removed text lines, and a magenta visual-diff PNG overlay — natively inspectable by vision-capable AI models over MCP.
-- **Legal, Office &amp; Multi-Document Workflows**: sequential **Bates numbering** (`EXH-000001`), headers/footers/page numbers, `/CropBox` margin cropping, image-downsampling compression (`light` / `balanced` / `extreme`), **PDF Spaces** (*"Work across files"* with cross-file search), 4 built-in pure-Rust templates, and **14.6 ms offline extractive summaries** with zero API keys.
+- **Legal, Office &amp; Multi-Document Workflows**: sequential **Bates numbering** (`EXH-000001`), headers/footers/page numbers, `/CropBox` margin cropping, image-downsampling compression (`light` / `balanced` / `extreme`), **PDF Spaces** (*"Work across files"* with cross-file search), 8 built-in pure-Rust templates, and **14.6 ms offline extractive summaries** with zero API keys.
 - **Strict memory safety (`#![forbid(unsafe_code)]`)**: `crates/pdf-core` forbids `unsafe` at compile time, combining pure-Rust `hayro` rasterization (embedded fonts &amp; CMaps) and `lopdf` structural editing with zero C/C++ PDFium or Poppler DLLs.
 
 ---
@@ -109,10 +109,10 @@ Measured end-to-end (full CLI process launch + PDF parse + output write, median 
 
 | Artifact / Operation | Paperbat v1.1.2 (Measured) | Notes |
 | :--- | :---: | :--- |
-| **Windows NSIS Installer (`.exe`)** | **4.63 MB** | Includes `.pdf` file association + System Tray |
-| **Windows MSI Installer (`.msi`)** | **6.25 MB** | Standard Windows Installer package |
-| **Standalone CLI + 22-Tool MCP (`.exe`)** | **7.62 MB** | Single binary with embedded fonts &amp; CMaps |
-| **Portable Desktop App (`.exe`)** | **11.45 MB** | Zero-install standalone Tauri 2 + Leptos WASM executable |
+| **Windows NSIS Installer (`.exe`)** | **5.43 MB** (v1.1.4) | Includes `.pdf` Default Apps registration, System Tray, 18 languages, opt-in updater |
+| **Windows MSI Installer (`.msi`)** | **7.00 MB** (v1.1.4) | Standard Windows Installer package |
+| **Standalone CLI + 22-Tool MCP (`.exe`)** | **7.79 MB** (v1.1.4) | Single binary with embedded fonts &amp; CMaps |
+| **Portable Desktop App (`.exe`)** | **12.92 MB** (v1.1.4) | Zero-install standalone Tauri 2 + Leptos WASM executable |
 | **Offline extractive summary (10 pages)** | **14.6 ms** | Pure-Rust TF scoring, zero API keys |
 | **Export 10-page PDF → Markdown (`.md`)** | **15.9 ms** | Clean page-headed Markdown |
 | **Inspect / Preflight print audit (10 pages)** | **16.5 ms** | Fonts, low-res images, encryption, 0–100 score |
@@ -127,19 +127,19 @@ Measured end-to-end (full CLI process launch + PDF parse + output write, median 
 
 ### Desktop App &amp; CLI (Windows x64)
 
-Download directly from [**GitHub Releases (`v1.1.3`)**](https://github.com/TargetZero1/paperbat/releases/latest) — every release includes `SHA256SUMS.txt`:
+Download directly from [**GitHub Releases (`v1.1.4`)**](https://github.com/TargetZero1/paperbat/releases/latest) (every release includes `SHA256SUMS.txt`):
 
 | Package | Size | Best For |
 | :--- | :---: | :--- |
-| **`Paperbat_1.1.3_x64-setup.exe`** | **4.63 MB** | Recommended Windows installer (`.pdf` association, Start Menu, System Tray) |
-| **`Paperbat_1.1.3_x64_en-US.msi`** | **6.26 MB** | Enterprise / standard MSI deployment |
-| **`Paperbat-Portable.exe`** | **11.45 MB** | Zero-install standalone desktop executable (run from USB or any folder) |
-| **`paperbat-cli.exe`** | **7.62 MB** | Standalone CLI + 22-tool MCP server for terminals, CI, and AI agents |
+| **`Paperbat_1.1.4_x64-setup.exe`** | **5.43 MB** | Windows installer (`.pdf` Default Apps registration, Start Menu, System Tray) |
+| **`Paperbat_1.1.4_x64_en-US.msi`** | **7.00 MB** | Enterprise / standard MSI deployment |
+| **`Paperbat-Portable.exe`** | **12.92 MB** | Standalone desktop executable (run from USB or any folder) |
+| **`paperbat-cli.exe`** | **7.79 MB** | Standalone CLI + 22-tool MCP server for terminals, CI, and AI agents |
 
 Verify your download against `SHA256SUMS.txt` in PowerShell:
 
 ```powershell
-Get-FileHash .\Paperbat_1.1.3_x64-setup.exe -Algorithm SHA256
+Get-FileHash .\Paperbat_1.1.4_x64-setup.exe -Algorithm SHA256
 ```
 
 ### AI Agents (22-Tool Stdio MCP Server)
@@ -199,14 +199,14 @@ cargo build --release -p paperbat-cli
 
 ## Tools
 
-### Desktop Studio (34 Free Offline Tools)
+### Desktop Studio (36 Free Offline Tools)
 
 | Category | Capabilities |
 | :--- | :--- |
 | **In-Place Editing** | Click existing PDF text to edit, re-color, bold, resize, move, or delete directly in the content stream · Find &amp; Replace across PDF · Click embedded images to replace or delete in place · Insert new PNG/JPEG/WebP image onto page |
 | **Annotations &amp; Markup** | Sticky Note comments (`/Annot /Subtype /Text`) · Translucent Highlights (`/ExtGState`) · Freehand Vector Ink drawing · Add Text · Bordered Stamps (`APPROVED`, `CONFIDENTIAL`, `DRAFT`, `PAID`) · Diagonal Watermarks |
-| **Create &amp; Convert** | Export PDF → Editable **Word (`.docx`)**, **Markdown (`.md`)**, **HTML (`.html`)**, **PNG (150 DPI)**, **JPEG (150 DPI)**, Plain Text · Images → PDF · 4 pure-Rust offline Templates (`Invoice`, `Resume`, `Meeting Notes`, `Event Flyer`) |
-| **Organize &amp; Assemble** | Full-screen drag-and-drop **Organize Pages Grid** (multi-select, bulk rotate CCW/CW, duplicate, delete, insert blank A4, extract selected) · Combine/Merge PDFs · Split ranges (`1-3, 5`) · Burst every N pages · Compress (`light` / `balanced` / `extreme`) · Crop margins (`/CropBox`) · Headers, Footers, Page Numbers &amp; **Bates Numbering** |
+| **Create &amp; Convert** | Export PDF → Editable **Word (`.docx`)**, **Markdown (`.md`)**, **HTML (`.html`)**, **PNG (150 DPI)**, **JPEG (150 DPI)**, Plain Text · Images → PDF · **Create PDF from Scan** (Windows WIA / Linux SANE, zero extra crates) · 8 pure-Rust offline Templates (`Invoice`, `Resume`, `Meeting Notes`, `Event Flyer`, `Cover Letter`, `Proposal`, `Mutual NDA`, `Certificate`) |
+| **Organize &amp; Assemble** | Full-screen drag-and-drop **Organize Pages Grid** (multi-select, bulk rotate CCW/CW, duplicate, delete, insert blank A4, **insert pages from PDF/Word/image**, **scan page into PDF**, extract selected) · Combine/Merge PDFs · Split ranges (`1-3, 5`) · Burst every N pages · Compress (`light` / `balanced` / `extreme`) · Crop margins (`/CropBox`) · Headers, Footers, Page Numbers &amp; **Bates Numbering** |
 | **Sign &amp; Secure** | **Draw + Type Signature Studio** (native PDF `/SMask` soft-mask transparency) · Interactive **AcroForm Field Filler** · **PDF 2.0 AES-256 Encryption** · Unlock PDF · **True Content-Stream Redaction** (permanently strips underlying text, images &amp; annotations) · **Sanitize Metadata** (`/Info` + XMP) |
 | **Review &amp; Inspect** | **Visual Compare** (pixel-by-pixel magenta diff + text line diff) · **Preflight Print Audit** (0–100 score, font embedding &amp; low-res image checks) · **Bookmarks / Outline** viewer · Cross-file **PDF Spaces** search · **Offline Quick Summary** |
 
@@ -219,7 +219,7 @@ cargo build --release -p paperbat-cli
 | **Forms &amp; Privacy** | `pdf_list_forms` `pdf_fill_forms` `pdf_sanitize` |
 | **Create &amp; Export** | `pdf_from_images` `pdf_export_docx` `pdf_export_md` `pdf_export_html` |
 
-### CLI Quick Reference (30 Subcommands)
+### CLI Quick Reference (32 Subcommands)
 
 ```sh
 paperbat sample -o demo.pdf --pages 10                     # Generate a test PDF
@@ -243,6 +243,7 @@ paperbat bates demo.pdf --prefix "EXH-" --page-numbers -o b.pdf
 paperbat watermark demo.pdf -t "CONFIDENTIAL" -o wm.pdf    # Diagonal watermark
 paperbat sign demo.pdf --signature sig.png -o signed.pdf   # Transparent /SMask PNG signature
 paperbat insert-blank demo.pdf --after 1 -o plus.pdf       # Insert blank A4 page
+paperbat insert-file demo.pdf --file add.docx --after 1 -o merged.pdf # Insert PDF, Word, or image
 paperbat insert-image demo.pdf --image logo.png -o img.pdf # Insert image onto page
 paperbat protect demo.pdf -p secret -o locked.pdf          # PDF 2.0 AES-256 encrypt
 paperbat unlock locked.pdf -p secret -o unlocked.pdf       # Decrypt PDF
@@ -262,7 +263,7 @@ Paperbat mirrors standard Adobe Acrobat navigation and native Windows desktop er
 
 | Shortcut | Action | Shortcut | Action |
 | :--- | :--- | :--- | :--- |
-| `Ctrl+K` | Command Palette (34 tools) | `Ctrl+Z` / `Ctrl+Y` | Live Undo / Redo |
+| `Ctrl+K` | Command Palette (36 tools) | `Ctrl+Z` / `Ctrl+Y` | Live Undo / Redo |
 | `Ctrl+O` | Open PDF | `Ctrl+F` | Search text in document |
 | `Ctrl+S` / `Ctrl+Shift+S` | Save / Save As | `Ctrl+F` | Search text in document |
 | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Zoom In / Out / Fit | `Ctrl+Shift+Plus` / `Minus` | Rotate page CW / CCW |
@@ -270,7 +271,7 @@ Paperbat mirrors standard Adobe Acrobat navigation and native Windows desktop er
 | `←` / `→` or `PgUp` / `PgDn` | Previous / Next page | `Home` / `End` | First / Last page |
 | `Ctrl+W` | Close active tab | `?` | Open Shortcuts Cheat Sheet |
 
-- **100% Pure-Rust UI + 10 Languages + Crash Recovery**: built with **Leptos WASM + Tauri 2** (zero TypeScript, zero Node.js, zero `node_modules`), instant 10-language switcher (EN, ID, ES, DE, FR, JA, ZH, PT, RU, IT), and automatic session recovery after unexpected close.
+- **Pure-Rust UI + 18 Languages + Crash Recovery**: built with Leptos WASM and Tauri 2 (no TypeScript, no Node.js). Translations load lazily from compact JSON files (`en`, `fr`, `es`, `de`, `id`, `pt`, `it`, `nl`, `pl`, `ru`, `uk`, `tr`, `vi`, `ja`, `ko`, `zh`, `hi`, `ar` with RTL), plus custom `.json` pack import offline. Includes opt-in GitHub Releases update checking (off by default, SHA-256 verified) and automatic session recovery after unexpected close.
 - **Lingering Windows System Tray**: closing the window minimizes Paperbat to the system tray for instant relaunch, with right-click quick actions (**Open Paperbat**, **Open PDF...**, **New Sample PDF**, **Quit**).
 - **Single-instance `.pdf` file association**: double-clicking any `.pdf` in Windows Explorer opens it directly as a new tab inside your running Paperbat window.
 - **Dual Themes + Night Paper Mode**: instant toggle between **Dark Studio** and **Light Paper** themes, plus one-click Document Paper Invert for late-night reading.
@@ -286,7 +287,7 @@ One shared `#![forbid(unsafe_code)]` Rust crate powers every surface — Desktop
 flowchart LR
     subgraph Surfaces
         UI["Desktop Studio<br/>(Tauri 2 + Pure-Rust Leptos WASM)"]
-        CLI["paperbat CLI<br/>(30 subcommands)"]
+        CLI["paperbat CLI<br/>(32 subcommands)"]
         MCP["MCP Server<br/>(22 stdio JSON-RPC tools)"]
     end
 

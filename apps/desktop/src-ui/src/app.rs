@@ -10,11 +10,17 @@ use crate::tauri_api::{
 };
 use crate::types::{OpenTab, RecentFileEntry, SavedSessionTab, StatusKind, StatusMsg};
 use leptos::prelude::*;
+use std::collections::HashMap;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 
 const RECENT_STORAGE_KEY: &str = "paperbat.recent.v1";
 const THEME_STORAGE_KEY: &str = "paperbat.theme.v1";
+const AUTO_UPDATE_KEY: &str = "paperbat.autocheck_updates.v1";
+
+fn load_auto_update() -> bool {
+    matches!(storage_get(AUTO_UPDATE_KEY).as_deref(), Some("true"))
+}
 fn normalize_path_key(path: &str) -> String {
     let trimmed = path.trim();
     if trimmed.len() >= 2 && trimmed.as_bytes()[1] == b':' {
@@ -104,11 +110,29 @@ const PALETTE_ITEMS: &[PaletteItem] = &[
     PaletteItem {
         id: "all_tools",
         title_key: "palette.all_tools.title",
-        title: "All Tools Directory (34 Tools)",
+        title: "All Tools Directory (36 Tools)",
         sub_key: "palette.all_tools.sub",
-        subtitle: "Browse all 34 PDF tools",
+        subtitle: "Browse all 36 PDF tools",
         badge_key: "palette.badge.view",
         badge: "View",
+    },
+    PaletteItem {
+        id: "scan_to_pdf",
+        title_key: "palette.scan_to_pdf.title",
+        title: "Create PDF from Scan",
+        sub_key: "palette.scan_to_pdf.sub",
+        subtitle: "Capture from a local WIA or SANE scanner",
+        badge_key: "palette.badge.create",
+        badge: "Create",
+    },
+    PaletteItem {
+        id: "insert_from_file",
+        title_key: "palette.insert_from_file.title",
+        title: "Insert Pages from File",
+        sub_key: "palette.insert_from_file.sub",
+        subtitle: "Insert a PDF, Word (.docx), or image after current page",
+        badge_key: "palette.badge.pages",
+        badge: "Pages",
     },
     PaletteItem {
         id: "spaces",
@@ -263,7 +287,39 @@ const PALETTE_ITEMS: &[PaletteItem] = &[
         badge_key: "palette.badge.help",
         badge: "Help",
     },
+    PaletteItem {
+        id: "check_updates",
+        title_key: "palette.updates.title",
+        title: "Check for Updates (GitHub Releases)",
+        sub_key: "palette.updates.sub",
+        subtitle: "Verify latest release checksum and install",
+        badge_key: "palette.badge.help",
+        badge: "Help",
+    },
+    PaletteItem {
+        id: "default_app",
+        title_key: "palette.default_app.title",
+        title: "Set Paperbat as Default PDF App",
+        sub_key: "palette.default_app.sub",
+        subtitle: "Register Paperbat to open local and downloaded PDFs",
+        badge_key: "palette.badge.ui",
+        badge: "UI",
+    },
 ];
+
+fn copy_str_clipboard(text: &str) {
+    if let Some(win) = web_sys::window() {
+        let nav = win.navigator();
+        if let Ok(clip) = js_sys::Reflect::get(&nav, &JsValue::from_str("clipboard"))
+            && !clip.is_undefined()
+            && !clip.is_null()
+            && let Ok(write_fn) = js_sys::Reflect::get(&clip, &JsValue::from_str("writeText"))
+            && let Ok(func) = write_fn.dyn_into::<js_sys::Function>()
+        {
+            let _ = func.call1(&clip, &JsValue::from_str(text));
+        }
+    }
+}
 
 #[component]
 pub fn App() -> impl IntoView {
@@ -284,11 +340,22 @@ pub fn App() -> impl IntoView {
     let (unlock_password, set_unlock_password) = signal(String::new());
     let (unlock_error, set_unlock_error) = signal::<Option<String>>(None);
     let (unlock_busy, set_unlock_busy) = signal(false);
+    let (update_modal_open, set_update_modal_open) = signal(false);
+    let (auto_check_updates, set_auto_check_updates) = signal(load_auto_update());
+    let (update_checking, set_update_checking) = signal(false);
+    let (update_installing, set_update_installing) = signal(false);
+    let (update_info, set_update_info) = signal::<Option<tauri_api::UpdateInfo>>(None);
+    let (update_error, set_update_error) = signal::<Option<String>>(None);
+    let (update_progress, set_update_progress) = signal::<Option<tauri_api::UpdateProgress>>(None);
+    let (update_available_badge, set_update_available_badge) = signal::<Option<String>>(None);
+    let (recent_thumbs, set_recent_thumbs) = signal::<HashMap<String, String>>(HashMap::new());
+    let (is_default_pdf_app, set_is_default_pdf_app) = signal(false);
+    let (browser_guide_open, set_browser_guide_open) = signal(false);
     let (recoverable_session, set_recoverable_session) =
         signal::<Vec<SavedSessionTab>>(load_saved_session());
     let (status, set_status) = signal(StatusMsg {
         kind: StatusKind::Idle,
-        text: "Ready".to_string(),
+        text: "__READY__".to_string(),
     });
 
     let set_status_msg = Callback::new(move |(kind, text): (StatusKind, String)| {
@@ -335,6 +402,7 @@ pub fn App() -> impl IntoView {
                 set_tabs.update(|list| {
                     if let Some(t) = list.iter_mut().find(|t| t.id == id) {
                         t.initial_tool = Some(tool);
+                        t.initial_tool_seq = t.initial_tool_seq.wrapping_add(1);
                     }
                 });
             }
@@ -345,9 +413,9 @@ pub fn App() -> impl IntoView {
         set_status.set(StatusMsg {
             kind: StatusKind::Idle,
             text: if is_docx {
-                "Converting Word document…".to_string()
+                i18n.t("status.converting_docx", "Converting Word document…")
             } else {
-                "Opening PDF…".to_string()
+                i18n.t("status.opening_pdf", "Opening PDF…")
             },
         });
         wasm_bindgen_futures::spawn_local(async move {
@@ -358,7 +426,11 @@ pub fn App() -> impl IntoView {
                         Err(err) => {
                             set_status.set(StatusMsg {
                                 kind: StatusKind::Err,
-                                text: format!("Could not open Word document: {err}"),
+                                text: i18n.tf(
+                                    "status.err_open_docx",
+                                    "Could not open Word document: {err}",
+                                    &[("err", &err)],
+                                ),
                             });
                             return;
                         }
@@ -398,11 +470,14 @@ pub fn App() -> impl IntoView {
                         starred: recent_files
                             .with_untracked(|r| r.iter().any(|x| x.path == path && x.starred)),
                     };
-                    let msg = format!(
-                        "Opened {} ({} pages · {})",
-                        meta.file_name,
-                        meta.page_count,
-                        format_bytes(meta.file_size_bytes)
+                    let msg = i18n.tf(
+                        "status.opened",
+                        "Opened {name} ({pages} pages · {size})",
+                        &[
+                            ("name", &meta.file_name),
+                            ("pages", &meta.page_count.to_string()),
+                            ("size", &format_bytes(meta.file_size_bytes)),
+                        ],
                     );
                     let new_tab = OpenTab {
                         id: tab_id.clone(),
@@ -416,6 +491,7 @@ pub fn App() -> impl IntoView {
                         redo_stack: Vec::new(),
                         dirty: false,
                         initial_tool,
+                        initial_tool_seq: 1,
                     };
                     set_tabs.update(|list| list.push(new_tab));
                     set_active_tab_id.set(tab_id);
@@ -496,7 +572,14 @@ pub fn App() -> impl IntoView {
                     Ok(pages) => {
                         set_status.set(StatusMsg {
                             kind: StatusKind::Ok,
-                            text: format!("Combined {} files ({pages} pages)", files.len()),
+                            text: i18n.tf(
+                                "status.combined",
+                                "Combined {files} files ({pages} pages)",
+                                &[
+                                    ("files", &files.len().to_string()),
+                                    ("pages", &pages.to_string()),
+                                ],
+                            ),
                         });
                         open_path_with_tool(out, None);
                     }
@@ -520,7 +603,11 @@ pub fn App() -> impl IntoView {
                     Ok(pages) => {
                         set_status.set(StatusMsg {
                             kind: StatusKind::Ok,
-                            text: format!("Created {pages}-page PDF from images"),
+                            text: i18n.tf(
+                                "status.created_images_pdf",
+                                "Created {pages}-page PDF from images",
+                                &[("pages", &pages.to_string())],
+                            ),
                         });
                         open_path_with_tool(out, None);
                     }
@@ -528,6 +615,22 @@ pub fn App() -> impl IntoView {
                         kind: StatusKind::Err,
                         text: err,
                     }),
+                }
+            }
+        });
+    });
+
+    let scan_to_pdf_cb = Callback::new(move |_: ()| {
+        set_status.set(StatusMsg {
+            kind: StatusKind::Idle,
+            text: i18n.t("scan.scanning", "Opening scanner..."),
+        });
+        wasm_bindgen_futures::spawn_local(async move {
+            match tauri_api::scan_to_pdf().await {
+                Ok(path) => open_path_with_tool(path, None),
+                Err(err) => {
+                    let (kind, text) = tauri_api::format_scan_error(&i18n, &err);
+                    set_status.try_set(StatusMsg { kind, text });
                 }
             }
         });
@@ -566,7 +669,11 @@ pub fn App() -> impl IntoView {
                     });
                     set_status.set(StatusMsg {
                         kind: StatusKind::Ok,
-                        text: format!("{label} — Ctrl+Z to Undo · Ctrl+S to Save"),
+                        text: i18n.tf(
+                            "status.edit_hint",
+                            "{label} - Ctrl+Z to Undo · Ctrl+S to Save",
+                            &[("label", &label)],
+                        ),
                     });
                 }
                 Err(err) => set_status.set(StatusMsg {
@@ -600,7 +707,7 @@ pub fn App() -> impl IntoView {
                 });
                 set_status.set(StatusMsg {
                     kind: StatusKind::Ok,
-                    text: "Undid last edit".to_string(),
+                    text: i18n.t("status.undid", "Undid last edit"),
                 });
             }
         });
@@ -629,7 +736,7 @@ pub fn App() -> impl IntoView {
                 });
                 set_status.set(StatusMsg {
                     kind: StatusKind::Ok,
-                    text: "Redid edit".to_string(),
+                    text: i18n.t("status.redid", "Redid edit"),
                 });
             }
         });
@@ -659,7 +766,7 @@ pub fn App() -> impl IntoView {
                     });
                     set_status.set(StatusMsg {
                         kind: StatusKind::Ok,
-                        text: format!("Saved {name}"),
+                        text: i18n.tf("status.saved", "Saved {name}", &[("name", &name)]),
                     });
                 }
                 Err(err) => set_status.set(StatusMsg {
@@ -692,7 +799,11 @@ pub fn App() -> impl IntoView {
                         });
                         set_status.set(StatusMsg {
                             kind: StatusKind::Ok,
-                            text: format!("Saved copy to {dest}"),
+                            text: i18n.tf(
+                                "status.saved_copy",
+                                "Saved copy to {dest}",
+                                &[("dest", &dest)],
+                            ),
                         });
                     }
                     Err(err) => set_status.set(StatusMsg {
@@ -750,7 +861,7 @@ pub fn App() -> impl IntoView {
                     force_close_tab(id);
                     set_status.set(StatusMsg {
                         kind: StatusKind::Ok,
-                        text: format!("Saved {name}"),
+                        text: i18n.tf("status.saved", "Saved {name}", &[("name", &name)]),
                     });
                 }
                 Err(err) => {
@@ -790,9 +901,10 @@ pub fn App() -> impl IntoView {
                 }
                 Err(_) => {
                     set_unlock_busy.set(false);
-                    set_unlock_error.set(Some(
-                        i18n.t("dialog.unlock.wrong", "Incorrect password. Please try again."),
-                    ));
+                    set_unlock_error.set(Some(i18n.t(
+                        "dialog.unlock.wrong",
+                        "Incorrect password. Please try again.",
+                    )));
                 }
             }
         });
@@ -818,10 +930,42 @@ pub fn App() -> impl IntoView {
             Some("open_pdf") => open_file_dialog.run(()),
             Some("combine_pdfs") => combine_files_cb.run(()),
             Some("images_to_pdf") => images_to_pdf_cb.run(()),
+            Some("scan_to_pdf") => scan_to_pdf_cb.run(()),
             _ => {}
         });
 
         listen_tauri_event("tauri://drag-enter", move |_| set_drag_hover.set(true));
+        listen_tauri_event("update-progress", move |payload| {
+            if let Ok(prog) = serde_json::from_value::<tauri_api::UpdateProgress>(payload) {
+                set_update_progress.try_set(Some(prog));
+            }
+        });
+
+        if auto_check_updates.get_untracked() {
+            wasm_bindgen_futures::spawn_local(async move {
+                if let Ok(info) = tauri_api::check_for_updates().await
+                    && info.update_available
+                {
+                    let ver = info.latest_version.clone();
+                    set_update_available_badge.try_set(Some(ver.clone()));
+                    set_update_info.try_set(Some(info));
+                    set_status.try_set(StatusMsg {
+                        kind: StatusKind::Ok,
+                        text: i18n.tf(
+                            "status.update_available",
+                            "Paperbat v{version} is available on GitHub Releases.",
+                            &[("version", &ver)],
+                        ),
+                    });
+                }
+            });
+        }
+
+        wasm_bindgen_futures::spawn_local(async move {
+            let is_def = tauri_api::check_default_pdf_app().await;
+            set_is_default_pdf_app.try_set(is_def);
+        });
+
         listen_tauri_event("tauri://drag-leave", move |_| set_drag_hover.set(false));
         listen_tauri_event("tauri://drag-drop", move |payload| {
             set_drag_hover.set(false);
@@ -885,7 +1029,23 @@ pub fn App() -> impl IntoView {
                         set_palette_query.set(String::new());
                         return;
                     }
+                    if ctrl && key.eq_ignore_ascii_case("p") {
+                        let cur_id = active_tab_id.get_untracked();
+                        let is_doc = tabs.with_untracked(|list| list.iter().any(|t| t.id == cur_id));
+                        if !is_doc {
+                            e.prevent_default();
+                            return;
+                        }
+                    }
                     if key == "Escape" {
+                        if browser_guide_open.get_untracked() {
+                            set_browser_guide_open.set(false);
+                            return;
+                        }
+                        if update_modal_open.get_untracked() {
+                            set_update_modal_open.set(false);
+                            return;
+                        }
                         if palette_open.get_untracked() {
                             set_palette_open.set(false);
                             return;
@@ -968,6 +1128,101 @@ pub fn App() -> impl IntoView {
             .map(|t| t.meta.file_name)
     });
 
+    let run_update_check = Callback::new(move |_: ()| {
+        set_update_modal_open.set(true);
+        set_update_checking.set(true);
+        set_update_error.set(None);
+        set_update_progress.set(None);
+        wasm_bindgen_futures::spawn_local(async move {
+            match tauri_api::check_for_updates().await {
+                Ok(info) => {
+                    if info.update_available {
+                        set_update_available_badge.try_set(Some(info.latest_version.clone()));
+                    } else {
+                        set_update_available_badge.try_set(None);
+                    }
+                    set_update_info.try_set(Some(info));
+                }
+                Err(err) => {
+                    set_update_error.try_set(Some(err));
+                }
+            }
+            set_update_checking.try_set(false);
+        });
+    });
+
+    // Lazily render & cache first-page thumbnails for visible Recent Files on the Home screen
+    Effect::new(move |_| {
+        if active_view.get() != ActiveView::Home {
+            return;
+        }
+        let paths: Vec<String> = recent_files
+            .get()
+            .into_iter()
+            .take(16)
+            .map(|r| r.path)
+            .collect();
+        wasm_bindgen_futures::spawn_local(async move {
+            for p in paths {
+                if recent_thumbs
+                    .try_with_untracked(|m| m.contains_key(&p))
+                    .unwrap_or(true)
+                {
+                    continue;
+                }
+                if let Ok(rendered) = tauri_api::render_page(&p, 1, 0.28).await {
+                    set_recent_thumbs.try_update(|m| {
+                        m.insert(p, rendered.data_url);
+                    });
+                }
+            }
+        });
+    });
+
+    let set_default_app_cb = Callback::new(move |_: ()| {
+        wasm_bindgen_futures::spawn_local(async move {
+            match tauri_api::set_default_pdf_app().await {
+                Ok(code) => {
+                    let msg = match code.as_str() {
+                        "opened_windows_settings" => i18n.t(
+                            "status.default_win_opened",
+                            "Opened Windows Default Apps. Select .pdf and choose Paperbat.",
+                        ),
+                        "set_linux_default" => {
+                            set_is_default_pdf_app.try_set(true);
+                            i18n.t(
+                                "status.default_linux_set",
+                                "Set Paperbat as your default PDF app.",
+                            )
+                        }
+                        _ => i18n.t(
+                            "status.default_macos_guide",
+                            "In Finder, right-click any PDF -> Get Info -> Open with Paperbat -> Change All.",
+                        ),
+                    };
+                    set_status.try_set(StatusMsg {
+                        kind: StatusKind::Ok,
+                        text: msg,
+                    });
+                }
+                Err(err) => {
+                    set_status.try_set(StatusMsg {
+                        kind: StatusKind::Err,
+                        text: err,
+                    });
+                }
+            }
+        });
+    });
+
+    let open_browser_guide_cb = Callback::new(move |_: ()| {
+        set_browser_guide_open.set(true);
+        wasm_bindgen_futures::spawn_local(async move {
+            let is_def = tauri_api::check_default_pdf_app().await;
+            set_is_default_pdf_app.try_set(is_def);
+        });
+    });
+
     let run_command = move |cmd: &str| {
         set_palette_open.set(false);
         match cmd {
@@ -978,13 +1233,16 @@ pub fn App() -> impl IntoView {
             "home" => set_active_tab_id.set("home".to_string()),
             "combine" => combine_files_cb.run(()),
             "images_to_pdf" => images_to_pdf_cb.run(()),
+            "scan_to_pdf" => scan_to_pdf_cb.run(()),
             "create_template" => set_active_tab_id.set("home".to_string()),
+            "default_app" => set_default_app_cb.run(()),
             "load_lang" => {
                 if let Some(el) = locale_input_ref.get_untracked() {
                     el.set_value("");
                     el.click();
                 }
             }
+            "check_updates" => run_update_check.run(()),
             "theme" => set_theme.update(|t| {
                 *t = if t == "dark" {
                     "light".to_string()
@@ -994,12 +1252,17 @@ pub fn App() -> impl IntoView {
             }),
             "shortcuts" => set_shortcuts_open.set(true),
             tool => {
-                if let Some(tab) = tabs.with_untracked(|l| l.last().cloned()) {
+                let target_tab = last_doc_tab
+                    .get_value()
+                    .filter(|lt| tabs.with_untracked(|l| l.iter().any(|t| t.id == lt.id)))
+                    .or_else(|| tabs.with_untracked(|l| l.last().cloned()));
+                if let Some(tab) = target_tab {
                     let id = tab.id.clone();
                     let tool_s = tool.to_string();
                     set_tabs.update(|list| {
                         if let Some(t) = list.iter_mut().find(|x| x.id == id) {
                             t.initial_tool = Some(tool_s);
+                            t.initial_tool_seq = t.initial_tool_seq.wrapping_add(1);
                         }
                     });
                     set_active_tab_id.set(id);
@@ -1036,6 +1299,9 @@ pub fn App() -> impl IntoView {
                                 <button type="button" on:click=move |_| { set_menu_open.set(false); create_sample_cb.run(()); }>
                                     {move || i18n.t("menu.new_sample", "New Sample PDF")}
                                 </button>
+                                <button type="button" on:click=move |_| { set_menu_open.set(false); scan_to_pdf_cb.run(()); }>
+                                    {move || i18n.t("menu.scan_to_pdf", "Create from Scan...")}
+                                </button>
                                 <button type="button" on:click=move |_| { set_menu_open.set(false); combine_files_cb.run(()); }>
                                     {move || i18n.t("menu.combine_pdfs", "Combine PDFs…")}
                                 </button>
@@ -1053,6 +1319,18 @@ pub fn App() -> impl IntoView {
                                     }
                                 }>
                                     {move || i18n.t("lang.load_file", "Load language file (.json)…")}
+                                </button>
+                                <button type="button" on:click=move |_| {
+                                    set_menu_open.set(false);
+                                    run_update_check.run(());
+                                }>
+                                    {move || i18n.t("menu.check_updates", "Check for Updates...")}
+                                </button>
+                                <button type="button" on:click=move |_| {
+                                    set_menu_open.set(false);
+                                    set_default_app_cb.run(());
+                                }>
+                                    {move || i18n.t("menu.default_app", "Set as Default PDF App")}
                                 </button>
                                 <div class="dropdown-divider" />
                                 <button type="button" style="color:var(--danger)" on:click=move |_| {
@@ -1296,11 +1574,13 @@ pub fn App() -> impl IntoView {
             </Show>
 
             // Main Active View (direct flex child matching styles.css)
-            <div style="flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden">
+            <div class="app-main-stage" style="flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden">
                 {move || match active_view.get() {
                     ActiveView::Home => view! {
                         <HomeView
                             recent_files=recent_files
+                            recent_thumbs=recent_thumbs
+                            is_default_pdf_app=is_default_pdf_app
                             on_open_file=open_file_dialog
                             on_open_path=open_path_cb
                             on_open_spaces=Callback::new(move |_| set_active_tab_id.set("spaces".to_string()))
@@ -1308,9 +1588,12 @@ pub fn App() -> impl IntoView {
                             on_toggle_star=toggle_star_cb
                             on_combine_files=combine_files_cb
                             on_images_to_pdf=images_to_pdf_cb
+                            on_scan_to_pdf=scan_to_pdf_cb
                             on_create_sample=create_sample_cb
                             on_create_template=create_template_cb
                             on_quick_action=quick_action_cb
+                            on_set_default_app=set_default_app_cb
+                            on_open_browser_guide=open_browser_guide_cb
                         />
                     }.into_any(),
                     ActiveView::AllTools => view! {
@@ -1366,10 +1649,35 @@ pub fn App() -> impl IntoView {
                     StatusKind::Err => "status-err",
                     StatusKind::Idle => "",
                 }>
-                    {move || status.get().text}
+                    {move || {
+                        let s = status.get().text;
+                        if s == "__READY__" {
+                            i18n.t("status.ready", "Ready")
+                        } else {
+                            s
+                        }
+                    }}
                 </span>
                 <span>
-                    {concat!("Paperbat ", env!("CARGO_PKG_VERSION"), " · ")}
+                    <button
+                        type="button"
+                        style="background:none;border:none;color:inherit;font:inherit;cursor:pointer;padding:0;text-decoration:underline;text-decoration-color:transparent"
+                        on:click=move |_| run_update_check.run(())
+                        title=move || i18n.t("menu.check_updates", "Check for Updates...")
+                    >
+                        {move || {
+                            if let Some(ver) = update_available_badge.get() {
+                                i18n.tf(
+                                    "footer.version_update",
+                                    "Paperbat {current} (v{latest} available)",
+                                    &[("current", env!("CARGO_PKG_VERSION")), ("latest", &ver)],
+                                )
+                            } else {
+                                format!("Paperbat {}", env!("CARGO_PKG_VERSION"))
+                            }
+                        }}
+                    </button>
+                    " · "
                     <kbd>"Ctrl+K"</kbd>" "{move || i18n.t("status.palette", "Command Palette")}" · "
                     <kbd>"?"</kbd>" "{move || i18n.t("status.shortcuts", "Shortcuts")}
                 </span>
@@ -1565,6 +1873,231 @@ pub fn App() -> impl IntoView {
                                 </button>
                             </div>
                         </form>
+                    </div>
+                </div>
+            </Show>
+
+            // Opt-in GitHub Releases Updater Modal
+            <Show when=move || update_modal_open.get()>
+                <div class="modal-backdrop" on:click=move |_| {
+                    if !update_installing.get_untracked() {
+                        set_update_modal_open.set(false);
+                    }
+                }>
+                    <div class="modal" style="max-width:480px;width:92%" on:click=move |e| e.stop_propagation()>
+                        <div class="modal-header">
+                            <h3>{move || i18n.t("updates.title", "Check for Updates")}</h3>
+                            <button
+                                type="button"
+                                class="mini-btn"
+                                disabled=move || update_installing.get()
+                                on:click=move |_| set_update_modal_open.set(false)
+                            >
+                                {svg_icon(IC_X, 15, "currentColor")}
+                            </button>
+                        </div>
+
+                        <div style="display:flex;flex-direction:column;gap:10px;font-size:13px">
+                            <div>
+                                {move || i18n.tf(
+                                    "updates.current",
+                                    "Installed version: v{version}",
+                                    &[("version", env!("CARGO_PKG_VERSION"))],
+                                )}
+                            </div>
+
+                            {move || if update_checking.get() {
+                                view! { <p style="color:var(--text-muted)">{i18n.t("updates.checking", "Checking GitHub Releases...")}</p> }.into_any()
+                            } else if let Some(err) = update_error.get() {
+                                view! { <p style="color:var(--danger)">{err}</p> }.into_any()
+                            } else if let Some(info) = update_info.get() {
+                                let url_open = info.release_url.clone();
+                                let can_auto = info.can_auto_install;
+                                let ver = info.latest_version.clone();
+                                let asset_n = info.asset_name.clone();
+                                let asset_u = info.asset_url.clone();
+                                view! {
+                                    <>
+                                        {if info.update_available {
+                                            view! {
+                                                <div style="color:#4ade80;font-weight:600">
+                                                    {i18n.tf("updates.available", "Update available: v{version}", &[("version", &info.latest_version)])}
+                                                </div>
+                                            }.into_any()
+                                        } else {
+                                            view! {
+                                                <div style="color:var(--text-muted)">
+                                                    {i18n.t("updates.up_to_date", "You are on the latest release.")}
+                                                </div>
+                                            }.into_any()
+                                        }}
+
+                                        {(!info.release_notes.trim().is_empty()).then(|| view! {
+                                            <pre style="max-height:150px;overflow:auto;padding:8px;border-radius:6px;background:var(--bg-input);border:1px solid var(--border);font-size:11.5px;white-space:pre-wrap">
+                                                {info.release_notes}
+                                            </pre>
+                                        })}
+
+                                        {move || update_progress.get().map(|p| {
+                                            let pct = p.total.filter(|&t| t > 0).map(|t| ((p.downloaded as f64 / t as f64) * 100.0).min(100.0)).unwrap_or(0.0);
+                                            let label = match p.stage.as_str() {
+                                                "verifying_manifest" => i18n.t("updates.verifying", "Fetching SHA256SUMS.txt..."),
+                                                "verified" => i18n.t("updates.verified", "Checksum verified. Starting update..."),
+                                                _ => format!("{} / {}", format_bytes(p.downloaded), p.total.map(format_bytes).unwrap_or_else(|| "?".to_string())),
+                                            };
+                                            view! {
+                                                <div style="display:flex;flex-direction:column;gap:4px">
+                                                    <div style="height:6px;border-radius:99px;background:var(--bg-input);overflow:hidden">
+                                                        <div style=format!("height:100%;width:{pct:.1}%;background:var(--blue)") />
+                                                    </div>
+                                                    <span style="font-size:11px;color:var(--text-muted)">{label}</span>
+                                                </div>
+                                            }
+                                        })}
+
+                                        <div class="modal-actions" style="flex-wrap:wrap">
+                                            <button
+                                                type="button"
+                                                class="btn"
+                                                on:click=move |_| {
+                                                    let u = url_open.clone();
+                                                    wasm_bindgen_futures::spawn_local(async move {
+                                                        let _ = tauri_api::open_external_url(&u).await;
+                                                    });
+                                                }
+                                            >
+                                                {i18n.t("updates.open_github", "View on GitHub")}
+                                            </button>
+                                            <button
+                                                type="button"
+                                                class="btn"
+                                                disabled=move || update_installing.get()
+                                                on:click=move |_| run_update_check.run(())
+                                            >
+                                                {i18n.t("updates.recheck", "Check Again")}
+                                            </button>
+                                            {if can_auto && let (Some(an), Some(au)) = (asset_n, asset_u) {
+                                                view! {
+                                                    <button
+                                                        type="button"
+                                                        class="btn btn-primary"
+                                                        disabled=move || update_installing.get()
+                                                        on:click=move |_| {
+                                                            set_update_installing.set(true);
+                                                            set_update_error.set(None);
+                                                            let v = ver.clone();
+                                                            let n = an.clone();
+                                                            let u = au.clone();
+                                                            wasm_bindgen_futures::spawn_local(async move {
+                                                                if let Err(err) = tauri_api::download_and_install_update(&v, &n, &u).await {
+                                                                    set_update_error.try_set(Some(err));
+                                                                }
+                                                                set_update_installing.try_set(false);
+                                                            });
+                                                        }
+                                                    >
+                                                        {i18n.t("updates.install", "Download & Install")}
+                                                    </button>
+                                                }.into_any()
+                                            } else {
+                                                ().into_any()
+                                            }}
+                                        </div>
+                                    </>
+                                }.into_any()
+                            } else {
+                                ().into_any()
+                            }}
+
+                            <label style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--text-muted);padding-top:6px;border-top:1px solid var(--border-subtle);cursor:pointer">
+                                <input
+                                    type="checkbox"
+                                    prop:checked=move || auto_check_updates.get()
+                                    on:change=move |ev| {
+                                        let input = event_target::<web_sys::HtmlInputElement>(&ev);
+                                        let checked = input.checked();
+                                        set_auto_check_updates.set(checked);
+                                        storage_set(AUTO_UPDATE_KEY, if checked { "true" } else { "false" });
+                                    }
+                                />
+                                <span>{move || i18n.t("updates.auto_opt_in", "Check GitHub Releases on startup (off by default)")}</span>
+                            </label>
+                        </div>
+                    </div>
+                </div>
+            </Show>
+
+            // Open PDFs from Chrome, Edge & Firefox Guide Modal
+            <Show when=move || browser_guide_open.get()>
+                <div class="modal-backdrop" on:click=move |_| set_browser_guide_open.set(false)>
+                    <div class="modal" style="max-width:540px;width:92%" on:click=move |e| e.stop_propagation()>
+                        <div class="modal-header">
+                            <h3>{move || i18n.t("browser_guide.title", "Open Web PDFs in Paperbat")}</h3>
+                            <button type="button" class="mini-btn" on:click=move |_| set_browser_guide_open.set(false)>
+                                {svg_icon(IC_X, 15, "currentColor")}
+                            </button>
+                        </div>
+                        <div style="display:flex;flex-direction:column;gap:12px;font-size:12.5px;line-height:1.5">
+                            <div class="guide-step-card">
+                                <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+                                    <strong>{move || i18n.t("browser_guide.step1", "1. Set Paperbat as your default PDF app")}</strong>
+                                    <Show when=move || is_default_pdf_app.get()>
+                                        <span class="sig-badge ok">{move || i18n.t("home.default_app.active", "Active")}</span>
+                                    </Show>
+                                </div>
+                                <p style="color:var(--text-muted);margin:4px 0 8px">
+                                    {move || i18n.t("browser_guide.step1_desc", "Windows 11/10 protects .pdf defaults in System Settings. Click below to jump directly to Paperbat.")}
+                                </p>
+                                <button type="button" class="btn btn-primary btn-sm" on:click=move |_| set_default_app_cb.run(())>
+                                    {move || i18n.t("home.default_app.btn", "Set as Default PDF App")}
+                                </button>
+                            </div>
+
+                            <div class="guide-step-card">
+                                <strong>{move || i18n.t("browser_guide.step2", "2. Hand off PDFs from your browser (zero extension)")}</strong>
+                                <div class="guide-browser-row">
+                                    <div>
+                                        <strong>"Chrome"</strong>
+                                        <div style="font-size:11.5px;color:var(--text-muted)">
+                                            {move || i18n.t("browser_guide.chrome", "Choose Download PDFs, then enable Always open files of this type.")}
+                                        </div>
+                                    </div>
+                                    <button type="button" class="btn btn-sm" on:click=move |_| {
+                                        copy_str_clipboard("chrome://settings/content/pdfDocuments");
+                                        set_status.set(StatusMsg { kind: StatusKind::Ok, text: i18n.t("browser_guide.copied", "Copied settings URL") });
+                                    }>{move || i18n.t("browser_guide.copy_url", "Copy URL")}</button>
+                                </div>
+                                <div class="guide-browser-row">
+                                    <div>
+                                        <strong>"Edge"</strong>
+                                        <div style="font-size:11.5px;color:var(--text-muted)">
+                                            {move || i18n.t("browser_guide.edge", "Toggle Always download PDF files to open in Paperbat.")}
+                                        </div>
+                                    </div>
+                                    <button type="button" class="btn btn-sm" on:click=move |_| {
+                                        copy_str_clipboard("edge://settings/content/pdfDocuments");
+                                        set_status.set(StatusMsg { kind: StatusKind::Ok, text: i18n.t("browser_guide.copied", "Copied settings URL") });
+                                    }>{move || i18n.t("browser_guide.copy_url", "Copy URL")}</button>
+                                </div>
+                                <div class="guide-browser-row">
+                                    <div>
+                                        <strong>"Firefox"</strong>
+                                        <div style="font-size:11.5px;color:var(--text-muted)">
+                                            {move || i18n.t("browser_guide.firefox", "Under Applications -> PDF, select Use Paperbat.")}
+                                        </div>
+                                    </div>
+                                    <button type="button" class="btn btn-sm" on:click=move |_| {
+                                        copy_str_clipboard("about:preferences#general");
+                                        set_status.set(StatusMsg { kind: StatusKind::Ok, text: i18n.t("browser_guide.copied", "Copied settings URL") });
+                                    }>{move || i18n.t("browser_guide.copy_url", "Copy URL")}</button>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="modal-actions">
+                            <button type="button" class="btn btn-primary" on:click=move |_| set_browser_guide_open.set(false)>
+                                {move || i18n.t("common.close", "Close")}
+                            </button>
+                        </div>
                     </div>
                 </div>
             </Show>

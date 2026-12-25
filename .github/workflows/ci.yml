@@ -39,3 +39,51 @@ jobs:
       - name: Check Leptos WASM UI
         working-directory: apps/desktop/src-ui
         run: cargo check --target wasm32-unknown-unknown
+
+  android-apk:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Install Android SDK and NDK
+        run: |
+          export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
+          SDKMANAGER="$(find "$ANDROID_HOME" -type f -path '*/bin/sdkmanager' -print -quit)"
+          if [ -z "$SDKMANAGER" ]; then
+            echo "::error::sdkmanager was not found under $ANDROID_HOME"
+            find /usr/local/lib/android -maxdepth 5 -type f -name sdkmanager -print || true
+            exit 1
+          fi
+          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
+          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses <<< y
+          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Trunk and Tauri CLI
+        run: |
+          cargo install trunk --version 0.22.2 --locked
+          cargo install tauri-cli --version 2.13.0 --locked
+      - name: Initialize Tauri Android project
+        working-directory: apps/desktop/src-tauri
+        run: cargo tauri android init --ci
+      - name: Build Paperbat Android APK (arm64)
+        working-directory: apps/desktop/src-tauri
+        env:
+          RUSTFLAGS: "--remap-path-prefix=${{ github.workspace }}=/paperbat"
+        run: cargo tauri android build --apk --target aarch64
+      - name: Upload Android APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: paperbat-android-arm64
+          path: apps/desktop/src-tauri/gen/android/app/build/outputs/apk/**/*.apk
+          if-no-files-found: error

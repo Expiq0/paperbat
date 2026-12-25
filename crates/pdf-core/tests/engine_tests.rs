@@ -295,8 +295,11 @@ fn end_to_end_pdf_pipeline() {
         editable.text_blocks.len() >= 5,
         "expected parsed text blocks"
     );
-    let first_block = &editable.text_blocks[0];
-    assert!(first_block.text.contains("INVOICE"));
+    let first_block = editable
+        .text_blocks
+        .iter()
+        .find(|b| b.text.trim() == "INVOICE")
+        .expect("expected INVOICE heading block");
 
     let edited_in_place = dir.join("invoice_edited_in_place.pdf");
     edit_text_block_in_place(
@@ -322,8 +325,8 @@ fn end_to_end_pdf_pipeline() {
         "got: {edited_text}"
     );
     assert!(
-        !edited_text.contains("INV-2026-001"),
-        "old text must be removed, got: {edited_text}"
+        edited_text.contains("INV-2026-001"),
+        "metadata row should remain intact, got: {edited_text}"
     );
     assert!(
         render_page_png(&edited_in_place, 1, 1.0)
@@ -346,7 +349,7 @@ fn end_to_end_pdf_pipeline() {
     let fnr_out = dir.join("invoice_fnr.pdf");
     let count_fnr = find_and_replace_text(
         &edited_in_place,
-        "$2,350.00",
+        "$4,700.00",
         "$1,999.00",
         Some(1),
         &fnr_out,

@@ -4,7 +4,7 @@ use lopdf::{Document, Object, ObjectId, content::Operation, dictionary};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct RgbColor {
     /// Red channel 0.0..=1.0
     pub r: f32,
@@ -12,6 +12,16 @@ pub struct RgbColor {
     pub g: f32,
     /// Blue channel 0.0..=1.0
     pub b: f32,
+}
+
+impl Default for RgbColor {
+    fn default() -> Self {
+        Self {
+            r: 0.08,
+            g: 0.08,
+            b: 0.10,
+        }
+    }
 }
 
 impl RgbColor {
@@ -24,6 +34,7 @@ impl RgbColor {
     }
 }
 
+#[allow(dead_code)]
 fn ensure_helvetica_font(doc: &mut Document, page_id: ObjectId, bold: bool) -> Result<String> {
     let base_font = if bold { "Helvetica-Bold" } else { "Helvetica" };
     let font_key = if bold { "PBHelvB" } else { "PBHelv" };
@@ -78,16 +89,32 @@ fn ensure_resource_entry(
     Ok(())
 }
 
-/// Add free-form text directly onto a PDF page at normalized top-left coordinates (0.0..=1.0).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AddTextOptions {
+    pub align: Option<String>,
+    pub highlight_color: Option<RgbColor>,
+    pub script: Option<String>,
+    pub letter_spacing: f32,
+    pub line_height: f32,
+}
+
+/// Add free-form styled text onto a PDF page with full Word-grade options (system TTF fonts,
+/// alignment, highlight background, sub/superscript, letter spacing, line height).
 #[allow(clippy::too_many_arguments)]
-pub fn add_text_annotation(
+pub fn add_text_annotation_rich(
     input: &Path,
     page_1based: u32,
     text: &str,
     x_norm: f32,
     y_norm: f32,
     font_size: f32,
+    font_family: &str,
+    bold: bool,
+    italic: bool,
+    underline: bool,
+    strikethrough: bool,
     color: RgbColor,
+    options: &AddTextOptions,
     output: &Path,
 ) -> Result<()> {
     if text.trim().is_empty() {
@@ -103,38 +130,153 @@ pub fn add_text_annotation(
         });
     };
 
-    let font_name = ensure_helvetica_font(&mut doc, page_id, false)?;
+    let mut embedded_widths: Option<[u16; 256]> = None;
+    let (font_name, fam) = if matches!(font_family, "sans" | "serif" | "mono")
+        || font_family.is_empty()
+    {
+        let f = match font_family {
+            "serif" => "serif",
+            "mono" => "mono",
+            _ => "sans",
+        };
+        let fk =
+            crate::edit_in_place::ensure_edit_standard_font(&mut doc, page_id, f, bold, italic)?;
+        (fk, f.to_string())
+    } else if let Some(emb) =
+        crate::fonts::ensure_system_ttf_font(&mut doc, page_id, font_family, bold, italic)?
+    {
+        embedded_widths = Some(emb.widths_1000);
+        (
+            emb.font_key,
+            crate::fonts::classify_fallback_family(font_family).to_string(),
+        )
+    } else {
+        let fallback_fam = crate::fonts::classify_fallback_family(font_family);
+        let fk = crate::edit_in_place::ensure_edit_standard_font(
+            &mut doc,
+            page_id,
+            fallback_fam,
+            bold,
+            italic,
+        )?;
+        (fk, fallback_fam.to_string())
+    };
+
     let (page_w, page_h) = displayed_size(&doc, page_id);
-    let size = font_size.clamp(6.0, 96.0);
+    let size = font_size.clamp(4.0, 144.0);
+    let eff_size = if matches!(options.script.as_deref(), Some("sub" | "sup")) {
+        size * 0.62
+    } else {
+        size
+    };
     let x_pt = x_norm.clamp(0.0, 0.98) * page_w;
-    let mut y_pt = (page_h - (y_norm.clamp(0.0, 0.98) * page_h) - size).max(8.0);
-    let c = color.clamp();
+    let y_pt = (page_h - (y_norm.clamp(0.0, 0.98) * page_h) - eff_size * 0.90).max(8.0);
+    let align = options.align.as_deref().unwrap_or("left");
+    let (px, anchor_x1) = match align {
+        "center" => (x_pt, x_pt),
+        "right" => (0.0, x_pt),
+        "justify" => (x_pt, (page_w - 24.0).max(x_pt + 120.0)),
+        _ => (x_pt, page_w),
+    };
 
     let mut content = begin_overlay(&doc, page_id)?;
-    for line in text.lines() {
-        content.operations.push(Operation::new("BT", vec![]));
-        content.operations.push(Operation::new(
-            "rg",
-            vec![c.r.into(), c.g.into(), c.b.into()],
-        ));
-        content.operations.push(Operation::new(
-            "Tf",
-            vec![Object::Name(font_name.as_bytes().to_vec()), size.into()],
-        ));
-        content
-            .operations
-            .push(Operation::new("Td", vec![x_pt.into(), y_pt.into()]));
-        content
-            .operations
-            .push(Operation::new("Tj", vec![winansi(line)]));
-        content.operations.push(Operation::new("ET", vec![]));
-        y_pt -= size * 1.28;
-    }
+    crate::edit_in_place::append_replacement_text_ops(
+        &mut content.operations,
+        &crate::edit_in_place::ReplacementRenderParams {
+            font_key: &font_name,
+            font_family: &fam,
+            bold,
+            embedded_widths: embedded_widths.as_ref(),
+            size,
+            px,
+            py: y_pt,
+            anchor_x1,
+            page_bounds_x: (0.0, page_w),
+            align,
+            angle_deg: 0.0,
+            color: color.clamp(),
+            highlight_color: options.highlight_color,
+            underline,
+            strikethrough,
+            script: options.script.as_deref().unwrap_or("normal"),
+            letter_spacing: options.letter_spacing,
+            line_height: if options.line_height > 0.05 {
+                options.line_height
+            } else {
+                1.28
+            },
+            new_text: text,
+        },
+    );
     content.operations.push(Operation::new("Q", vec![]));
 
     doc.change_page_content(page_id, content.encode()?)?;
     crate::save_doc_atomic(&mut doc, output)?;
     Ok(())
+}
+
+/// Add free-form styled text onto a PDF page at normalized top-left coordinates (0.0..=1.0).
+#[allow(clippy::too_many_arguments)]
+pub fn add_text_annotation_styled(
+    input: &Path,
+    page_1based: u32,
+    text: &str,
+    x_norm: f32,
+    y_norm: f32,
+    font_size: f32,
+    font_family: &str,
+    bold: bool,
+    italic: bool,
+    underline: bool,
+    strikethrough: bool,
+    color: RgbColor,
+    output: &Path,
+) -> Result<()> {
+    add_text_annotation_rich(
+        input,
+        page_1based,
+        text,
+        x_norm,
+        y_norm,
+        font_size,
+        font_family,
+        bold,
+        italic,
+        underline,
+        strikethrough,
+        color,
+        &AddTextOptions::default(),
+        output,
+    )
+}
+
+/// Add free-form text directly onto a PDF page at normalized top-left coordinates (0.0..=1.0).
+#[allow(clippy::too_many_arguments)]
+pub fn add_text_annotation(
+    input: &Path,
+    page_1based: u32,
+    text: &str,
+    x_norm: f32,
+    y_norm: f32,
+    font_size: f32,
+    color: RgbColor,
+    output: &Path,
+) -> Result<()> {
+    add_text_annotation_styled(
+        input,
+        page_1based,
+        text,
+        x_norm,
+        y_norm,
+        font_size,
+        "sans",
+        false,
+        false,
+        false,
+        false,
+        color,
+        output,
+    )
 }
 
 /// Add a translucent highlight rectangle over a PDF region (preserves text visibility underneath).
@@ -157,8 +299,8 @@ pub fn add_highlight_rect(
 
     let gs_name = ensure_alpha_extgstate(&mut doc, page_id, 0.35)?;
     let (page_w, page_h) = displayed_size(&doc, page_id);
-    let w_pt = rect.width.clamp(0.01, 1.0) * page_w;
-    let h_pt = rect.height.clamp(0.01, 1.0) * page_h;
+    let w_pt = rect.width.clamp(0.005, 1.0) * page_w;
+    let h_pt = rect.height.clamp(0.005, 1.0) * page_h;
     let x_pt = rect.x.clamp(0.0, 1.0) * page_w;
     let y_pt = (page_h - (rect.y.clamp(0.0, 1.0) * page_h) - h_pt).max(0.0);
     let c = color.clamp();
@@ -292,8 +434,8 @@ pub fn add_stamp(
     let gs_grain = ensure_alpha_extgstate(&mut doc, page_id, 0.42)?;
 
     let (page_w, page_h) = displayed_size(&doc, page_id);
-    let w_pt = (rect.width.clamp(0.14, 0.8) * page_w).max(118.0);
-    let h_pt = (rect.height.clamp(0.055, 0.3) * page_h).max(46.0);
+    let w_pt = (rect.width.clamp(0.02, 0.95) * page_w).max(24.0);
+    let h_pt = (rect.height.clamp(0.012, 0.5) * page_h).max(12.0);
     let x_pt = rect.x.clamp(0.0, 1.0) * page_w;
     let y_pt = (page_h - (rect.y.clamp(0.0, 1.0) * page_h) - h_pt).max(0.0);
     let cx = x_pt + w_pt * 0.5;
@@ -307,19 +449,30 @@ pub fn add_stamp(
     let cos_a = angle.cos();
     let sin_a = angle.sin();
 
+    let show_band = h_pt >= 30.0;
+    let outer_w = (h_pt * 0.055).clamp(0.9, 3.0);
+    let inner_w = (h_pt * 0.018).clamp(0.45, 0.95);
+    let outer_r = (h_pt * 0.14).clamp(1.8, 7.5);
+    let inner_r = (outer_r * 0.6).clamp(1.0, 4.5);
+    let inset = (h_pt * 0.10).clamp(1.8, 5.0);
+
     // Auto-fit main label inside the inner frame with generous horizontal breathing room
-    let inner_hw = (hw - 5.0).max(20.0);
-    let inner_hh = (hh - 5.0).max(14.0);
-    let max_text_w = inner_hw * 1.56;
+    let inner_hw = (hw - inset).max(6.0);
+    let inner_hh = (hh - inset).max(4.0);
+    let max_text_w = inner_hw * 1.58;
     let char_count = clean.chars().count().max(1) as f32;
     let max_font_by_w = max_text_w / (char_count * 0.68);
-    let font_size = (h_pt * 0.42).min(max_font_by_w).clamp(11.0, 26.0);
+    let font_size = (h_pt * 0.44).min(max_font_by_w).clamp(5.0, 36.0);
     let est_text_w = char_count * font_size * 0.64;
     let text_x = -est_text_w * 0.5;
-    let text_y = -font_size * 0.14;
+    let text_y = if show_band {
+        -font_size * 0.14
+    } else {
+        -font_size * 0.34
+    };
 
     let sub_text = "OFFICIAL STAMP  -  PAPERBAT";
-    let sub_size = (h_pt * 0.145).clamp(6.0, 8.5);
+    let sub_size = (h_pt * 0.145).clamp(5.5, 8.5);
     let est_sub_w = sub_text.len() as f32 * sub_size * 0.56;
     let sub_x = -est_sub_w * 0.5;
     let sub_y = -inner_hh + sub_size * 0.72;
@@ -352,7 +505,7 @@ pub fn add_stamp(
         "rg",
         vec![c.r.into(), c.g.into(), c.b.into()],
     ));
-    push_rounded_rect_ops(ops, hw, hh, 7.5);
+    push_rounded_rect_ops(ops, hw, hh, outer_r);
     ops.push(Operation::new("f", vec![]));
     ops.push(Operation::new("Q", vec![]));
 
@@ -370,35 +523,37 @@ pub fn add_stamp(
         vec![c.r.into(), c.g.into(), c.b.into()],
     ));
 
-    // Outer heavy rounded border (3.0 pt)
-    ops.push(Operation::new("w", vec![3.0.into()]));
-    push_rounded_rect_ops(ops, hw, hh, 7.5);
+    // Outer heavy rounded border (scaled with stamp height)
+    ops.push(Operation::new("w", vec![outer_w.into()]));
+    push_rounded_rect_ops(ops, hw, hh, outer_r);
     ops.push(Operation::new("S", vec![]));
 
-    // Inner crisp pinstripe rounded border (0.95 pt)
-    ops.push(Operation::new("w", vec![0.95.into()]));
-    push_rounded_rect_ops(ops, inner_hw, inner_hh, 4.5);
+    // Inner crisp pinstripe rounded border (scaled with stamp height)
+    ops.push(Operation::new("w", vec![inner_w.into()]));
+    push_rounded_rect_ops(ops, inner_hw, inner_hh, inner_r);
     ops.push(Operation::new("S", vec![]));
 
-    // Top & bottom thin divider rules inside the stamp
-    ops.push(Operation::new("w", vec![0.65.into()]));
-    let rule_hw = (inner_hw - 6.0).max(10.0);
-    ops.push(Operation::new("m", vec![(-rule_hw).into(), rule_y.into()]));
-    ops.push(Operation::new("l", vec![rule_hw.into(), rule_y.into()]));
-    ops.push(Operation::new(
-        "m",
-        vec![(-rule_hw).into(), top_rule_y.into()],
-    ));
-    ops.push(Operation::new("l", vec![rule_hw.into(), top_rule_y.into()]));
-    ops.push(Operation::new("S", vec![]));
+    if show_band {
+        // Top & bottom thin divider rules inside the stamp
+        ops.push(Operation::new("w", vec![0.65.into()]));
+        let rule_hw = (inner_hw - 6.0).max(10.0);
+        ops.push(Operation::new("m", vec![(-rule_hw).into(), rule_y.into()]));
+        ops.push(Operation::new("l", vec![rule_hw.into(), rule_y.into()]));
+        ops.push(Operation::new(
+            "m",
+            vec![(-rule_hw).into(), top_rule_y.into()],
+        ));
+        ops.push(Operation::new("l", vec![rule_hw.into(), top_rule_y.into()]));
+        ops.push(Operation::new("S", vec![]));
 
-    // Flanking 5-point stars on left & right if there is horizontal room
-    let star_r = (font_size * 0.22).clamp(2.8, 4.8);
-    let star_x = (est_text_w * 0.5 + star_r * 2.2).min(inner_hw - star_r * 2.0);
-    if star_x > est_text_w * 0.5 + star_r * 1.2 {
-        let star_y = text_y + font_size * 0.34;
-        push_star_ops(ops, -star_x, star_y, star_r);
-        push_star_ops(ops, star_x, star_y, star_r);
+        // Flanking 5-point stars on left & right if there is horizontal room
+        let star_r = (font_size * 0.22).clamp(2.4, 4.8);
+        let star_x = (est_text_w * 0.5 + star_r * 2.2).min(inner_hw - star_r * 2.0);
+        if star_x > est_text_w * 0.5 + star_r * 1.2 {
+            let star_y = text_y + font_size * 0.34;
+            push_star_ops(ops, -star_x, star_y, star_r);
+            push_star_ops(ops, star_x, star_y, star_r);
+        }
     }
 
     // 3. Bold uppercase main stamp label
@@ -410,21 +565,23 @@ pub fn add_stamp(
             font_size.into(),
         ],
     ));
-    ops.push(Operation::new("Tc", vec![0.8.into()]));
+    ops.push(Operation::new("Tc", vec![0.5.into()]));
     ops.push(Operation::new("Td", vec![text_x.into(), text_y.into()]));
     ops.push(Operation::new("Tj", vec![winansi(clean)]));
     ops.push(Operation::new("ET", vec![]));
 
-    // 4. Lower band subtitle
-    ops.push(Operation::new("BT", vec![]));
-    ops.push(Operation::new(
-        "Tf",
-        vec![Object::Name(font_reg.as_bytes().to_vec()), sub_size.into()],
-    ));
-    ops.push(Operation::new("Tc", vec![0.6.into()]));
-    ops.push(Operation::new("Td", vec![sub_x.into(), sub_y.into()]));
-    ops.push(Operation::new("Tj", vec![winansi(sub_text)]));
-    ops.push(Operation::new("ET", vec![]));
+    if show_band {
+        // 4. Lower band subtitle
+        ops.push(Operation::new("BT", vec![]));
+        ops.push(Operation::new(
+            "Tf",
+            vec![Object::Name(font_reg.as_bytes().to_vec()), sub_size.into()],
+        ));
+        ops.push(Operation::new("Tc", vec![0.6.into()]));
+        ops.push(Operation::new("Td", vec![sub_x.into(), sub_y.into()]));
+        ops.push(Operation::new("Tj", vec![winansi(sub_text)]));
+        ops.push(Operation::new("ET", vec![]));
+    }
 
     // 5. Subtle organic rubber-ink distressed micro-flecks (deterministic LCG, zero external deps)
     ops.push(Operation::new("q", vec![]));
@@ -489,9 +646,17 @@ pub fn add_watermark(
         let gs_name = ensure_alpha_extgstate(&mut doc, page_id, alpha)?;
         let (page_w, page_h) = displayed_size(&doc, page_id);
 
-        let approx_w = clean.chars().count() as f32 * size * 0.55;
-        let cx = page_w * 0.5 - (approx_w * cos45) * 0.5;
-        let cy = page_h * 0.5 - (approx_w * sin45) * 0.5;
+        // Auto-fit long watermark text cleanly along the page diagonal without clipping.
+        let diag = page_w.hypot(page_h).max(1.0);
+        let char_count = clean.chars().count().max(1) as f32;
+        let max_fit_size = (diag * 0.72) / (char_count * 0.56);
+        let eff_size = size.min(max_fit_size).clamp(14.0, 120.0);
+
+        let approx_w = char_count * eff_size * 0.55;
+        let approx_cap_h = eff_size * 0.72;
+        // Rotate both text width and half cap height so the watermark centers on both diagonal axes.
+        let cx = page_w * 0.5 - (approx_w * cos45 - approx_cap_h * sin45) * 0.5;
+        let cy = page_h * 0.5 - (approx_w * sin45 + approx_cap_h * cos45) * 0.5;
 
         let mut content = begin_overlay(&doc, page_id)?;
         content.operations.push(Operation::new(
@@ -505,7 +670,7 @@ pub fn add_watermark(
         ));
         content.operations.push(Operation::new(
             "Tf",
-            vec![Object::Name(font_name.as_bytes().to_vec()), size.into()],
+            vec![Object::Name(font_name.as_bytes().to_vec()), eff_size.into()],
         ));
         content.operations.push(Operation::new(
             "Tm",

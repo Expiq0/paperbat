@@ -4,6 +4,19 @@ use lopdf::{Document, Object, ObjectId, dictionary};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static INSERT_TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+struct TempCleanup(Vec<PathBuf>);
+
+impl Drop for TempCleanup {
+    fn drop(&mut self) {
+        for p in &self.0 {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PageTransform {
@@ -74,7 +87,7 @@ pub fn merge_pdfs(inputs: &[PathBuf], output: &Path) -> Result<u32> {
         ));
     }
 
-    let mut documents_pages: BTreeMap<ObjectId, Object> = BTreeMap::new();
+    let mut documents_pages: Vec<(ObjectId, Object)> = Vec::new();
     let mut documents_objects: BTreeMap<ObjectId, Object> = BTreeMap::new();
     let mut merged = Document::with_version("1.5");
     // Reserved first so that no object of the inputs can take these ids.
@@ -90,7 +103,7 @@ pub fn merge_pdfs(inputs: &[PathBuf], output: &Path) -> Result<u32> {
         let page_ids: Vec<ObjectId> = doc.get_pages().into_values().collect();
         for page_id in page_ids {
             let page = standalone_page(&doc, page_id)?;
-            documents_pages.insert(page_id, Object::Dictionary(page));
+            documents_pages.push((page_id, Object::Dictionary(page)));
         }
         documents_objects.extend(doc.objects);
     }
@@ -234,6 +247,89 @@ pub fn reorder_and_transform(
 
     crate::save_doc_atomic(&mut doc, output)?;
     Ok(count)
+}
+
+/// Insert all pages from a PDF, Word (.docx), or image (PNG/JPG/WebP/BMP) after the given
+/// 1-based page number (`0` prepends before page 1; values `>= total` append at the end).
+pub fn insert_file_pages_after(
+    base_pdf: &Path,
+    insert_path: &Path,
+    after_page_1based: u32,
+    output: &Path,
+) -> Result<u32> {
+    let mut cleanup = TempCleanup(Vec::new());
+    let ext = insert_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+
+    let next_tmp = |label: &str| {
+        let seq = INSERT_TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!("paperbat-{label}-{}-{seq}.pdf", std::process::id()))
+    };
+
+    let src_pdf: PathBuf = match ext.as_str() {
+        "pdf" => insert_path.to_path_buf(),
+        "docx" => {
+            let tmp = next_tmp("insert-docx");
+            cleanup.0.push(tmp.clone());
+            crate::convert::docx_to_pdf(insert_path, &tmp)?;
+            tmp
+        }
+        "png" | "jpg" | "jpeg" | "webp" | "bmp" => {
+            let tmp = next_tmp("insert-img");
+            cleanup.0.push(tmp.clone());
+            crate::convert::images_to_pdf(&[insert_path.to_path_buf()], &tmp)?;
+            tmp
+        }
+        _ => {
+            return Err(PdfError::InvalidInput(
+                "Unsupported file type. Choose a PDF, Word (.docx), or image (PNG, JPG, WebP, BMP)."
+                    .into(),
+            ));
+        }
+    };
+
+    let base_pages = Document::load(base_pdf)?.get_pages().len() as u32;
+    let ins_pages = Document::load(&src_pdf)?.get_pages().len() as u32;
+    if ins_pages == 0 {
+        return Err(PdfError::InvalidInput(
+            "Selected file contains no pages to insert.".into(),
+        ));
+    }
+
+    let insert_after = after_page_1based.min(base_pages);
+    if insert_after == base_pages {
+        merge_pdfs(&[base_pdf.to_path_buf(), src_pdf], output)?;
+    } else {
+        let tmp_merged = next_tmp("insert-merged");
+        cleanup.0.push(tmp_merged.clone());
+        merge_pdfs(&[base_pdf.to_path_buf(), src_pdf], &tmp_merged)?;
+
+        let mut transforms = Vec::with_capacity((base_pages + ins_pages) as usize);
+        for p in 1..=insert_after {
+            transforms.push(PageTransform {
+                source_page: p,
+                rotate_delta: 0,
+            });
+        }
+        for p in (base_pages + 1)..=(base_pages + ins_pages) {
+            transforms.push(PageTransform {
+                source_page: p,
+                rotate_delta: 0,
+            });
+        }
+        for p in (insert_after + 1)..=base_pages {
+            transforms.push(PageTransform {
+                source_page: p,
+                rotate_delta: 0,
+            });
+        }
+        reorder_and_transform(&tmp_merged, &transforms, output)?;
+    }
+
+    Ok(ins_pages)
 }
 
 pub fn rotate_pages(

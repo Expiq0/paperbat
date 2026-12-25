@@ -21,7 +21,9 @@ pub fn images_to_pdf(images: &[PathBuf], output: &Path) -> Result<u32> {
     let mut kids = Vec::with_capacity(images.len());
 
     for img_path in images {
-        let dyn_img = image::open(img_path)?;
+        let dyn_img = image::ImageReader::open(img_path)?
+            .with_guessed_format()?
+            .decode()?;
         let rgb = dyn_img.to_rgb8();
         let (w_px, h_px) = (rgb.width(), rgb.height());
 

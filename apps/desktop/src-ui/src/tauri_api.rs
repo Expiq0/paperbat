@@ -89,6 +89,30 @@ pub struct PdfMetadata {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PrinterListInfo {
+    pub default_printer: Option<String>,
+    pub printers: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrintJobOptions {
+    pub path: String,
+    pub printer: Option<String>,
+    pub pages: Option<String>,
+    pub copies: u32,
+    pub orientation: String,
+    pub fit_to_page: bool,
+    pub dpi: Option<u32>,
+    pub scale_mode: String,
+    pub scale_percent: Option<u32>,
+    pub margin_mm: Option<f32>,
+    pub grayscale: bool,
+    pub page_subset: Option<String>,
+    pub reverse_order: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RenderedPage {
     pub page_number: u32,
     pub width: u32,
@@ -124,6 +148,90 @@ pub struct RgbColor {
     pub r: f32,
     pub g: f32,
     pub b: f32,
+}
+
+impl Default for RgbColor {
+    fn default() -> Self {
+        Self {
+            r: 0.08,
+            g: 0.08,
+            b: 0.10,
+        }
+    }
+}
+
+pub fn rgb_to_hex(c: RgbColor) -> String {
+    let r = (c.r.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let g = (c.g.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let b = (c.b.clamp(0.0, 1.0) * 255.0).round() as u8;
+    format!("#{r:02x}{g:02x}{b:02x}")
+}
+
+pub fn hex_to_rgb(hex: &str) -> Option<RgbColor> {
+    let s = hex.trim().strip_prefix('#').unwrap_or(hex.trim());
+    if s.len() != 6 {
+        return None;
+    }
+    let r = u8::from_str_radix(&s[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&s[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&s[4..6], 16).ok()?;
+    Some(RgbColor {
+        r: f32::from(r) / 255.0,
+        g: f32::from(g) / 255.0,
+        b: f32::from(b) / 255.0,
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignatureCertInfo {
+    pub subject: String,
+    pub issuer: String,
+    pub serial_hex: String,
+    pub not_before: String,
+    pub not_after: String,
+    pub sha256_fingerprint: String,
+    pub digest_algorithm: String,
+    pub signature_algorithm: String,
+    pub self_signed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignatureInfo {
+    pub field_name: String,
+    pub page: Option<u32>,
+    pub signed: bool,
+    pub signer_name: Option<String>,
+    pub reason: Option<String>,
+    pub location: Option<String>,
+    pub contact_info: Option<String>,
+    pub signing_time: Option<String>,
+    pub filter: Option<String>,
+    pub sub_filter: Option<String>,
+    pub byte_range: Option<[u64; 4]>,
+    pub covers_whole_document: bool,
+    pub integrity_status: String,
+    pub integrity_detail: String,
+    pub certificate: Option<SignatureCertInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateInfo {
+    pub current_version: String,
+    pub latest_version: String,
+    pub update_available: bool,
+    pub release_url: String,
+    pub release_notes: String,
+    pub asset_name: Option<String>,
+    pub asset_url: Option<String>,
+    pub install_mode: String,
+    pub can_auto_install: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateProgress {
+    pub stage: String,
+    pub downloaded: u64,
+    pub total: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -196,6 +304,23 @@ pub struct EditableTextBlock {
     pub is_bold: bool,
     #[serde(default)]
     pub is_italic: bool,
+    #[serde(default)]
+    pub color: RgbColor,
+    #[serde(default)]
+    pub font_key: String,
+    #[serde(default)]
+    pub can_reuse_font: bool,
+    #[serde(default)]
+    pub angle_deg: f32,
+    #[serde(default)]
+    pub detected_align: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SystemFontFamily {
+    pub family: String,
+    pub has_bold: bool,
+    pub has_italic: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -329,6 +454,23 @@ pub async fn pick_single_image() -> Option<String> {
             "multiple": false,
             "directory": false,
             "filters": [{ "name": "Images", "extensions": ["png", "jpg", "jpeg", "webp", "bmp"] }]
+        }
+    });
+    let val: serde_json::Value = tauri_invoke("plugin:dialog|open", &args).await.ok()?;
+    val.as_str().map(ToString::to_string)
+}
+
+pub async fn pick_insertable_file() -> Option<String> {
+    let args = serde_json::json!({
+        "options": {
+            "multiple": false,
+            "directory": false,
+            "filters": [
+                { "name": "PDF, Word & Images", "extensions": ["pdf", "docx", "png", "jpg", "jpeg", "webp", "bmp"] },
+                { "name": "PDF Documents", "extensions": ["pdf"] },
+                { "name": "Word Documents (.docx)", "extensions": ["docx"] },
+                { "name": "Images", "extensions": ["png", "jpg", "jpeg", "webp", "bmp"] }
+            ]
         }
     });
     let val: serde_json::Value = tauri_invoke("plugin:dialog|open", &args).await.ok()?;
@@ -487,9 +629,10 @@ pub async fn compress_pdf(
     .await
 }
 
-pub async fn stamp_signature(
+pub async fn stamp_signature_pages(
     input: &str,
     page: u32,
+    pages: Option<Vec<u32>>,
     signature_png_base64: &str,
     rect: NormalizedRect,
     output: &str,
@@ -499,10 +642,19 @@ pub async fn stamp_signature(
         &serde_json::json!({
             "input": input,
             "page": page,
+            "pages": pages,
             "signaturePngBase64": signature_png_base64,
             "rect": rect,
             "output": output
         }),
+    )
+    .await
+}
+
+pub async fn inspect_signatures(path: &str) -> Result<Vec<SignatureInfo>, String> {
+    tauri_invoke(
+        "cmd_inspect_signatures",
+        &serde_json::json!({ "path": path }),
     )
     .await
 }
@@ -515,7 +667,17 @@ pub async fn add_text(
     x: f32,
     y: f32,
     font_size: f32,
+    font_family: &str,
+    bold: bool,
+    italic: bool,
+    underline: bool,
+    strikethrough: bool,
     color: RgbColor,
+    align: Option<&str>,
+    highlight_color: Option<RgbColor>,
+    script: Option<&str>,
+    letter_spacing: f32,
+    line_height: f32,
     output: &str,
 ) -> Result<(), String> {
     tauri_invoke_unit(
@@ -527,7 +689,17 @@ pub async fn add_text(
             "x": x,
             "y": y,
             "fontSize": font_size,
+            "fontFamily": font_family,
+            "bold": bold,
+            "italic": italic,
+            "underline": underline,
+            "strikethrough": strikethrough,
             "color": color,
+            "align": align,
+            "highlightColor": highlight_color,
+            "script": script,
+            "letterSpacing": letter_spacing,
+            "lineHeight": line_height,
             "output": output
         }),
     )
@@ -779,10 +951,19 @@ pub async fn edit_text_block(
     op_index: usize,
     new_text: &str,
     new_font_size: Option<f32>,
+    font_family: Option<&str>,
     new_x_norm: Option<f32>,
     new_y_norm: Option<f32>,
     new_color: Option<RgbColor>,
-    bold: bool,
+    bold: Option<bool>,
+    italic: Option<bool>,
+    underline: bool,
+    strikethrough: bool,
+    align: Option<&str>,
+    highlight_color: Option<RgbColor>,
+    script: Option<&str>,
+    letter_spacing: f32,
+    line_height: f32,
     output: &str,
 ) -> Result<(), String> {
     tauri_invoke_unit(
@@ -793,14 +974,69 @@ pub async fn edit_text_block(
             "opIndex": op_index,
             "newText": new_text,
             "newFontSize": new_font_size,
+            "fontFamily": font_family,
             "newXNorm": new_x_norm,
             "newYNorm": new_y_norm,
             "newColor": new_color,
             "bold": bold,
+            "italic": italic,
+            "underline": underline,
+            "strikethrough": strikethrough,
+            "align": align,
+            "highlightColor": highlight_color,
+            "script": script,
+            "letterSpacing": letter_spacing,
+            "lineHeight": line_height,
             "output": output
         }),
     )
     .await
+}
+
+pub async fn list_system_fonts() -> Result<Vec<SystemFontFamily>, String> {
+    tauri_invoke("cmd_list_system_fonts", &serde_json::json!({})).await
+}
+
+pub async fn check_default_pdf_app() -> bool {
+    tauri_invoke::<bool, _>("cmd_check_default_pdf_app", &serde_json::json!({}))
+        .await
+        .unwrap_or(false)
+}
+
+pub async fn set_default_pdf_app() -> Result<String, String> {
+    tauri_invoke("cmd_set_default_pdf_app", &serde_json::json!({})).await
+}
+
+pub async fn check_for_updates() -> Result<UpdateInfo, String> {
+    tauri_invoke("cmd_check_for_updates", &serde_json::json!({})).await
+}
+
+pub async fn download_and_install_update(
+    version: &str,
+    asset_name: &str,
+    asset_url: &str,
+) -> Result<String, String> {
+    tauri_invoke(
+        "cmd_download_and_install_update",
+        &serde_json::json!({
+            "version": version,
+            "assetName": asset_name,
+            "assetUrl": asset_url
+        }),
+    )
+    .await
+}
+
+pub async fn open_external_url(url: &str) -> Result<(), String> {
+    tauri_invoke_unit("cmd_open_external_url", &serde_json::json!({ "url": url })).await
+}
+
+pub async fn list_printers() -> Result<PrinterListInfo, String> {
+    tauri_invoke("cmd_list_printers", &serde_json::json!({})).await
+}
+
+pub async fn print_pdf(opts: &PrintJobOptions) -> Result<u32, String> {
+    tauri_invoke("cmd_print_pdf", &serde_json::json!({ "opts": opts })).await
 }
 
 pub async fn export_docx(input: &str, output: &str) -> Result<u32, String> {
@@ -859,6 +1095,79 @@ pub async fn insert_blank_page(input: &str, after_page: u32, output: &str) -> Re
     .await
 }
 
+pub async fn insert_file_pages(
+    input: &str,
+    insert_path: &str,
+    after_page: u32,
+    output: &str,
+) -> Result<u32, String> {
+    tauri_invoke(
+        "cmd_insert_file_pages",
+        &serde_json::json!({
+            "input": input,
+            "insertPath": insert_path,
+            "afterPage": after_page,
+            "output": output
+        }),
+    )
+    .await
+}
+
+pub async fn scan_to_pdf() -> Result<String, String> {
+    tauri_invoke("cmd_scan_to_pdf", &serde_json::json!({})).await
+}
+
+pub async fn scan_insert_page(input: &str, after_page: u32, output: &str) -> Result<u32, String> {
+    tauri_invoke(
+        "cmd_scan_insert_page",
+        &serde_json::json!({
+            "input": input,
+            "afterPage": after_page,
+            "output": output
+        }),
+    )
+    .await
+}
+
+pub fn format_scan_error(
+    i18n: &crate::i18n::I18n,
+    err: &str,
+) -> (crate::types::StatusKind, String) {
+    use crate::types::StatusKind;
+    match err {
+        "SCAN_CANCELED" => (StatusKind::Idle, i18n.t("scan.canceled", "Scan canceled.")),
+        "NO_SCANNER" => (
+            StatusKind::Err,
+            i18n.t(
+                "scan.no_scanner",
+                "No scanner detected. Connect a WIA or SANE scanner and try again, or use Images to PDF.",
+            ),
+        ),
+        "SCAN_NO_SANE" => (
+            StatusKind::Err,
+            i18n.t(
+                "scan.no_sane",
+                "Scanner utility scanimage (SANE) is not installed on this Linux system.",
+            ),
+        ),
+        "SCAN_MACOS_GUIDE" => (
+            StatusKind::Idle,
+            i18n.t(
+                "scan.macos_guide",
+                "On macOS, scan using Apple Image Capture or Preview, then open or use Insert Pages from File.",
+            ),
+        ),
+        "SCAN_UNSUPPORTED" => (
+            StatusKind::Idle,
+            i18n.t(
+                "scan.unsupported",
+                "Direct hardware scanning is available on Windows and Linux. Use Images to PDF or Insert Pages from File.",
+            ),
+        ),
+        other => (StatusKind::Err, other.to_string()),
+    }
+}
+
 pub async fn burst_pdf(
     input: &str,
     pages_per_chunk: u32,
@@ -891,6 +1200,21 @@ pub async fn insert_image_on_page(
             "rect": rect,
             "output": output
         }),
+    )
+    .await
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImagePreviewDto {
+    pub data_url: String,
+    pub width: u32,
+    pub height: u32,
+}
+
+pub async fn read_image_preview(path: &str) -> Result<ImagePreviewDto, String> {
+    tauri_invoke(
+        "cmd_read_image_preview",
+        &serde_json::json!({ "path": path }),
     )
     .await
 }

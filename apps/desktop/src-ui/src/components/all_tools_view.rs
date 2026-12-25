@@ -135,11 +135,19 @@ const ALL_TOOLS_CATEGORIES: &[ToolCategory] = &[
                 icon: IC_UPLOAD,
             },
             ToolDef {
+                id: "scan_to_pdf",
+                label: "Create PDF from Scan",
+                description: "Acquire pages from a local Windows WIA or Linux SANE scanner directly into a new PDF.",
+                color: "#06b6d4",
+                keywords: &["scan", "scanner", "wia", "sane", "capture", "create", "paper"],
+                icon: IC_SCANNER,
+            },
+            ToolDef {
                 id: "create_template",
                 label: "Create from Template",
-                description: "Generate Invoice, Resume, Meeting Notes, or Event Flyer PDFs.",
+                description: "Generate Invoice, Resume, Meeting Notes, Event Flyer, Proposal, Letter, Syllabus, or Weekly Planner PDFs.",
                 color: "#ec4899",
-                keywords: &["template", "invoice", "resume", "flyer", "meeting"],
+                keywords: &["template", "invoice", "resume", "flyer", "meeting", "proposal", "letter", "syllabus", "planner"],
                 icon: IC_GRID,
             },
         ],
@@ -203,6 +211,14 @@ const ALL_TOOLS_CATEGORIES: &[ToolCategory] = &[
                 color: "#6366f1",
                 keywords: &["blank", "insert", "add page", "new page"],
                 icon: IC_PLUS,
+            },
+            ToolDef {
+                id: "insert_from_file",
+                label: "Insert Pages from File",
+                description: "Insert pages from another PDF, Word (.docx), or image after the current page.",
+                color: "#818cf8",
+                keywords: &["insert", "append", "file", "pdf", "docx", "image", "add pages"],
+                icon: IC_FILE_PLUS,
             },
             ToolDef {
                 id: "bates",
@@ -456,7 +472,7 @@ pub fn AllToolsView(
                         </Show>
                     </div>
 
-                    <div class="all-tools-pills" role="tablist" aria-label="Tool categories">
+                    <div class="all-tools-pills" role="tablist" aria-label=move || i18n.t("tools.categories_aria", "Tool categories")>
                         <button
                             type="button"
                             role="tab"

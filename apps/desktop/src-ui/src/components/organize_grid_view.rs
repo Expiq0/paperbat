@@ -15,6 +15,8 @@ pub fn OrganizeGridView(
     busy: ReadSignal<bool>,
     on_change_pages: Callback<Vec<OrganizeGridItem>>,
     on_insert_blank_after: Callback<u32>,
+    on_insert_from_file_after: Callback<u32>,
+    on_scan_page_after: Callback<u32>,
     on_extract_selected: Callback<Vec<u32>>,
     on_save: Callback<()>,
     on_close: Callback<()>,
@@ -223,7 +225,7 @@ pub fn OrganizeGridView(
             class="organize-overlay"
             role="dialog"
             aria-modal="true"
-            aria-label="Organize Pages Grid"
+            aria-label=move || i18n.t("tools.organize.label", "Organize Pages Grid")
         >
             <header class="organize-topbar">
                 <div class="organize-topbar-left">
@@ -388,6 +390,48 @@ pub fn OrganizeGridView(
                         {svg_icon(IC_PLUS, 13, "currentColor")}
                         <span>{move || i18n.t("org.add_blank", "Add Blank Page")}</span>
                     </button>
+                    <button
+                        type="button"
+                        class="btn btn-sm btn-square"
+                        disabled=move || busy.get()
+                        on:click=move |_| {
+                            let list = pages.get_untracked();
+                            let sel = selected_ids.get_untracked();
+                            let target_after = list
+                                .iter()
+                                .enumerate()
+                                .filter(|(_, p)| sel.contains(&p.id))
+                                .map(|(idx, _)| (idx + 1) as u32)
+                                .next_back()
+                                .unwrap_or(list.len() as u32);
+                            on_insert_from_file_after.run(target_after);
+                        }
+                        title=move || i18n.t("org.insert_file_title", "Insert pages from PDF, Word (.docx), or image")
+                    >
+                        {svg_icon(IC_FILE_PLUS, 13, "currentColor")}
+                        <span>{move || i18n.t("org.insert_file", "Insert from File")}</span>
+                    </button>
+                    <button
+                        type="button"
+                        class="btn btn-sm btn-square"
+                        disabled=move || busy.get()
+                        on:click=move |_| {
+                            let list = pages.get_untracked();
+                            let sel = selected_ids.get_untracked();
+                            let target_after = list
+                                .iter()
+                                .enumerate()
+                                .filter(|(_, p)| sel.contains(&p.id))
+                                .map(|(idx, _)| (idx + 1) as u32)
+                                .next_back()
+                                .unwrap_or(list.len() as u32);
+                            on_scan_page_after.run(target_after);
+                        }
+                        title=move || i18n.t("org.scan_page_title", "Scan a page directly into this PDF")
+                    >
+                        {svg_icon(IC_SCANNER, 13, "currentColor")}
+                        <span>{move || i18n.t("org.scan_page", "Scan Page")}</span>
+                    </button>
                 </div>
 
                 <div class="organize-toolbar-group" style="font-size:12px;color:var(--text-muted)">
@@ -505,7 +549,7 @@ pub fn OrganizeGridView(
                                                         view! {
                                                             <img
                                                                 src=src
-                                                                alt=format!("Page {page_num}")
+                                                                alt=i18n.tf("common.page_n_label", "Page {page}", &[("page", &page_num.to_string())])
                                                                 style=img_style
                                                             />
                                                         }
@@ -514,7 +558,7 @@ pub fn OrganizeGridView(
                                                     None => view! {
                                                         <div class="organize-thumb-placeholder">
                                                             {svg_icon(IC_FILE, 26, "currentColor")}
-                                                            <span>{format!("Page {source_page}")}</span>
+                                                            <span>{move || i18n.tf("common.page_n_label", "Page {page}", &[("page", &source_page.to_string())])}</span>
                                                         </div>
                                                     }
                                                     .into_any(),
@@ -534,8 +578,8 @@ pub fn OrganizeGridView(
                                                             move_page(index, index - 1);
                                                         }
                                                     }
-                                                    title="Move left"
-                                                    aria-label=format!("Move page {page_num} left")
+                                                    title=move || i18n.t("org.move_left", "Move left")
+                                                    aria-label=move || i18n.tf("org.move_left_aria", "Move page {page} left", &[("page", &page_num.to_string())])
                                                 >
                                                     {svg_icon(IC_ARROW_LEFT, 13, "currentColor")}
                                                 </button>
@@ -544,8 +588,8 @@ pub fn OrganizeGridView(
                                                     class="mini-btn"
                                                     disabled=move || { busy.get() || index + 1 >= total_len }
                                                     on:click=move |_| move_page(index, index + 1)
-                                                    title="Move right"
-                                                    aria-label=format!("Move page {page_num} right")
+                                                    title=move || i18n.t("org.move_right", "Move right")
+                                                    aria-label=move || i18n.tf("org.move_right_aria", "Move page {page} right", &[("page", &page_num.to_string())])
                                                 >
                                                     {svg_icon(IC_ARROW_RIGHT, 13, "currentColor")}
                                                 </button>
@@ -554,8 +598,8 @@ pub fn OrganizeGridView(
                                                     class="mini-btn"
                                                     disabled=move || busy.get()
                                                     on:click=move |_| rotate_at(index, -90)
-                                                    title="Rotate 90° CCW"
-                                                    aria-label=format!("Rotate page {page_num} left")
+                                                    title=move || i18n.t("org.rot_ccw", "Rotate 90° CCW")
+                                                    aria-label=move || i18n.tf("org.rot_ccw_aria", "Rotate page {page} left", &[("page", &page_num.to_string())])
                                                 >
                                                     {svg_icon(IC_ROTATE_CCW, 13, "currentColor")}
                                                 </button>
@@ -564,8 +608,8 @@ pub fn OrganizeGridView(
                                                     class="mini-btn"
                                                     disabled=move || busy.get()
                                                     on:click=move |_| rotate_at(index, 90)
-                                                    title="Rotate 90° CW"
-                                                    aria-label=format!("Rotate page {page_num} right")
+                                                    title=move || i18n.t("org.rot_cw", "Rotate 90° CW")
+                                                    aria-label=move || i18n.tf("org.rot_cw_aria", "Rotate page {page} right", &[("page", &page_num.to_string())])
                                                 >
                                                     {svg_icon(IC_ROTATE_CW, 13, "currentColor")}
                                                 </button>
@@ -574,8 +618,8 @@ pub fn OrganizeGridView(
                                                     class="mini-btn"
                                                     disabled=move || busy.get()
                                                     on:click=move |_| duplicate_at(index)
-                                                    title="Duplicate page"
-                                                    aria-label=format!("Duplicate page {page_num}")
+                                                    title=move || i18n.t("org.dup_page", "Duplicate page")
+                                                    aria-label=move || i18n.tf("org.dup_page_aria", "Duplicate page {page}", &[("page", &page_num.to_string())])
                                                 >
                                                     {svg_icon(IC_COPY, 13, "currentColor")}
                                                 </button>
@@ -584,18 +628,18 @@ pub fn OrganizeGridView(
                                                     class="mini-btn danger"
                                                     disabled=move || { busy.get() || total_len <= 1 }
                                                     on:click=move |_| delete_at(index)
-                                                    title="Delete page"
-                                                    aria-label=format!("Delete page {page_num}")
+                                                    title=move || i18n.t("org.del_page", "Delete page")
+                                                    aria-label=move || i18n.tf("org.del_page_aria", "Delete page {page}", &[("page", &page_num.to_string())])
                                                 >
                                                     {svg_icon(IC_TRASH, 13, "currentColor")}
                                                 </button>
                                             </div>
 
                                             <div class="organize-card-footer">
-                                                <span class="organize-page-num">{format!("Page {page_num}")}</span>
+                                                <span class="organize-page-num">{move || i18n.tf("common.page_n_label", "Page {page}", &[("page", &page_num.to_string())])}</span>
                                                 {(source_page as usize != page_num).then(|| view! {
                                                     <span class="organize-page-origin">
-                                                        {format!("orig. p.{source_page}")}
+                                                        {move || i18n.tf("org.orig_page", "orig. p.{page}", &[("page", &source_page.to_string())])}
                                                     </span>
                                                 })}
                                             </div>
@@ -606,8 +650,8 @@ pub fn OrganizeGridView(
                                             class="organize-insert-btn"
                                             disabled=move || busy.get()
                                             on:click=move |_| on_insert_blank_after.run(page_num as u32)
-                                            title=format!("Insert blank page after page {page_num}")
-                                            aria-label=format!("Insert blank page after page {page_num}")
+                                            title=move || i18n.tf("org.insert_after", "Insert blank page after page {page}", &[("page", &page_num.to_string())])
+                                            aria-label=move || i18n.tf("org.insert_after", "Insert blank page after page {page}", &[("page", &page_num.to_string())])
                                         >
                                             {svg_icon(IC_PLUS, 13, "currentColor")}
                                         </button>

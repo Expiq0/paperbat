@@ -24,6 +24,7 @@ struct DrawStroke {
 
 #[derive(Clone, Copy)]
 struct InkColorDef {
+    key: &'static str,
     hex: &'static str,
     name: &'static str,
 }
@@ -31,6 +32,7 @@ struct InkColorDef {
 #[derive(Clone, Copy)]
 struct TypeStyleDef {
     id: &'static str,
+    key: &'static str,
     label: &'static str,
     font_family: &'static str,
     font_style: &'static str,
@@ -40,18 +42,22 @@ struct TypeStyleDef {
 
 const INK_COLORS: &[InkColorDef] = &[
     InkColorDef {
+        key: "sig.ink.navy",
         hex: "#12266e",
         name: "Deep Navy",
     },
     InkColorDef {
+        key: "sig.ink.black",
         hex: "#111111",
         name: "Jet Black",
     },
     InkColorDef {
+        key: "sig.ink.crimson",
         hex: "#b91c1c",
         name: "Crimson",
     },
     InkColorDef {
+        key: "sig.ink.green",
         hex: "#0f5132",
         name: "Forest Green",
     },
@@ -60,6 +66,7 @@ const INK_COLORS: &[InkColorDef] = &[
 const TYPE_STYLES: &[TypeStyleDef] = &[
     TypeStyleDef {
         id: "script",
+        key: "sig.style.script",
         label: "Classic Script",
         font_family: "\"Segoe Script\", \"Brush Script MT\", \"Snell Roundhand\", \"Apple Chancery\", cursive",
         font_style: "normal",
@@ -68,6 +75,7 @@ const TYPE_STYLES: &[TypeStyleDef] = &[
     },
     TypeStyleDef {
         id: "serif",
+        key: "sig.style.serif",
         label: "Executive Serif",
         font_family: "\"Palatino Linotype\", \"Book Antiqua\", Georgia, \"Times New Roman\", serif",
         font_style: "italic",
@@ -76,6 +84,7 @@ const TYPE_STYLES: &[TypeStyleDef] = &[
     },
     TypeStyleDef {
         id: "calligraphy",
+        key: "sig.style.calligraphy",
         label: "Modern Ink",
         font_family: "\"Lucida Handwriting\", \"Bradley Hand\", \"Segoe Print\", cursive",
         font_style: "italic",
@@ -160,8 +169,99 @@ fn find_style(id: &str) -> TypeStyleDef {
         .unwrap_or(TYPE_STYLES[0])
 }
 
+fn export_trimmed_canvas_png(canvas: &web_sys::HtmlCanvasElement) -> Option<(String, u32, u32)> {
+    let w = canvas.width();
+    let h = canvas.height();
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let fallback = || canvas.to_data_url_with_type("image/png").ok().map(|u| (u, w, h));
+    let Some(ctx) = get_2d_ctx(canvas) else {
+        return fallback();
+    };
+    let Ok(img_data) = ctx.get_image_data(0.0, 0.0, f64::from(w), f64::from(h)) else {
+        return fallback();
+    };
+    let data = img_data.data();
+    let mut min_x = w;
+    let mut min_y = h;
+    let mut max_x = 0u32;
+    let mut max_y = 0u32;
+    let mut found = false;
+
+    for y in 0..h {
+        let row_off = (y as usize) * (w as usize) * 4;
+        for x in 0..w {
+            let alpha = data.0[row_off + (x as usize) * 4 + 3];
+            if alpha > 8 {
+                if !found {
+                    min_x = x;
+                    min_y = y;
+                    max_x = x;
+                    max_y = y;
+                    found = true;
+                } else {
+                    if x < min_x {
+                        min_x = x;
+                    }
+                    if y < min_y {
+                        min_y = y;
+                    }
+                    if x > max_x {
+                        max_x = x;
+                    }
+                    if y > max_y {
+                        max_y = y;
+                    }
+                }
+            }
+        }
+    }
+
+    if !found {
+        return fallback();
+    }
+
+    let pad = 10u32;
+    let cx0 = min_x.saturating_sub(pad);
+    let cy0 = min_y.saturating_sub(pad);
+    let cx1 = (max_x + pad + 1).min(w);
+    let cy1 = (max_y + pad + 1).min(h);
+    let cw = cx1.saturating_sub(cx0).max(1);
+    let ch = cy1.saturating_sub(cy0).max(1);
+
+    let doc = web_sys::window()?.document()?;
+    let out_canvas: web_sys::HtmlCanvasElement = doc.create_element("canvas").ok()?.dyn_into().ok()?;
+    out_canvas.set_width(cw);
+    out_canvas.set_height(ch);
+    let out_ctx = get_2d_ctx(&out_canvas)?;
+    if out_ctx
+        .draw_image_with_html_canvas_element_and_sw_and_sh_and_dx_and_dy_and_dw_and_dh(
+            canvas,
+            f64::from(cx0),
+            f64::from(cy0),
+            f64::from(cw),
+            f64::from(ch),
+            0.0,
+            0.0,
+            f64::from(cw),
+            f64::from(ch),
+        )
+        .is_err()
+    {
+        return fallback();
+    }
+    out_canvas
+        .to_data_url_with_type("image/png")
+        .ok()
+        .map(|url| (url, cw, ch))
+}
+
 #[component]
-pub fn SignatureModal(on_apply: Callback<String>, on_close: Callback<()>) -> impl IntoView {
+pub fn SignatureModal(
+    on_apply: Callback<(String, u32, u32)>,
+    on_close: Callback<()>,
+) -> impl IntoView {
     let i18n = use_i18n();
     let draw_canvas_ref = NodeRef::<leptos::html::Canvas>::new();
     let type_canvas_ref = NodeRef::<leptos::html::Canvas>::new();
@@ -274,7 +374,7 @@ pub fn SignatureModal(on_apply: Callback<String>, on_close: Callback<()>) -> imp
         }
     };
 
-    let render_typed_data_url = move || -> Option<String> {
+    let render_typed_data_url = move || -> Option<(String, u32, u32)> {
         let text = typed_name.get_untracked().trim().to_string();
         if text.is_empty() {
             return None;
@@ -303,7 +403,7 @@ pub fn SignatureModal(on_apply: Callback<String>, on_close: Callback<()>) -> imp
             f64::from(CANVAS_H) * 0.5 + 8.0,
             max_w,
         );
-        canvas.to_data_url_with_type("image/png").ok()
+        export_trimmed_canvas_png(&canvas)
     };
 
     let confirm_action = move || {
@@ -315,14 +415,14 @@ pub fn SignatureModal(on_apply: Callback<String>, on_close: Callback<()>) -> imp
                 let Some(canvas) = draw_canvas_ref.get() else {
                     return;
                 };
-                if let Ok(data_url) = canvas.to_data_url_with_type("image/png") {
-                    on_apply.run(data_url);
+                if let Some(trimmed) = export_trimmed_canvas_png(&canvas) {
+                    on_apply.run(trimmed);
                     on_close.run(());
                 }
             }
             SigMode::Type => {
-                if let Some(data_url) = render_typed_data_url() {
-                    on_apply.run(data_url);
+                if let Some(trimmed) = render_typed_data_url() {
+                    on_apply.run(trimmed);
                     on_close.run(());
                 }
             }
@@ -335,7 +435,7 @@ pub fn SignatureModal(on_apply: Callback<String>, on_close: Callback<()>) -> imp
                 class="modal"
                 role="dialog"
                 aria-modal="true"
-                aria-label="Create Signature"
+                aria-label=move || i18n.t("sig.title", "Add Signature")
                 on:click=move |ev| ev.stop_propagation()
             >
                 <div class="modal-header">
@@ -355,7 +455,7 @@ pub fn SignatureModal(on_apply: Callback<String>, on_close: Callback<()>) -> imp
                 </p>
 
                 <div class="sig-controls-row">
-                    <div class="sig-tabs" role="tablist" aria-label="Signature input mode">
+                    <div class="sig-tabs" role="tablist" aria-label=move || i18n.t("sig.input_mode", "Signature input mode")>
                         <button
                             type="button"
                             role="tab"
@@ -383,6 +483,7 @@ pub fn SignatureModal(on_apply: Callback<String>, on_close: Callback<()>) -> imp
                         {INK_COLORS
                             .iter()
                             .map(|c| {
+                                let key = c.key;
                                 let hex = c.hex;
                                 let name = c.name;
                                 view! {
@@ -391,8 +492,8 @@ pub fn SignatureModal(on_apply: Callback<String>, on_close: Callback<()>) -> imp
                                         class=move || if ink_color.get() == hex { "sig-swatch active" } else { "sig-swatch" }
                                         on:click=move |_| set_ink_color.set(hex)
                                         style=format!("background:{hex}")
-                                        title=name
-                                        aria-label=format!("Ink color {name}")
+                                        title=move || i18n.t(key, name)
+                                        aria-label=move || i18n.tf("sig.ink_color", "Ink color {name}", &[("name", &i18n.t(key, name))])
                                     />
                                 }
                             })
@@ -481,11 +582,12 @@ pub fn SignatureModal(on_apply: Callback<String>, on_close: Callback<()>) -> imp
                             />
                         </div>
 
-                        <div class="sig-style-grid" role="radiogroup" aria-label="Signature font style">
+                        <div class="sig-style-grid" role="radiogroup" aria-label=move || i18n.t("sig.font_style", "Signature font style")>
                             {TYPE_STYLES
                                 .iter()
                                 .map(|st| {
                                     let sid = st.id;
+                                    let key = st.key;
                                     let label = st.label;
                                     let family = st.font_family;
                                     let fstyle = st.font_style;
@@ -517,7 +619,7 @@ pub fn SignatureModal(on_apply: Callback<String>, on_close: Callback<()>) -> imp
                                                     }
                                                 }}
                                             </span>
-                                            <span class="sig-style-label">{label}</span>
+                                            <span class="sig-style-label">{move || i18n.t(key, label)}</span>
                                         </button>
                                     }
                                 })

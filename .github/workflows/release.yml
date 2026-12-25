@@ -22,6 +22,7 @@ jobs:
         include:
           - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, exe: paperbat, archive: tar.gz }
           - { os: macos-latest, target: aarch64-apple-darwin, exe: paperbat, archive: tar.gz }
+          - { os: macos-latest, target: x86_64-apple-darwin, exe: paperbat, archive: tar.gz }
           - { os: windows-latest, target: x86_64-pc-windows-msvc, exe: paperbat.exe, archive: zip }
     runs-on: ${{ matrix.os }}
     defaults:
@@ -100,6 +101,7 @@ jobs:
             librsvg2-dev \
             libssl-dev \
             libgtk-3-dev \
+            libfuse2 \
             patchelf \
             fakeroot \
             dpkg
@@ -111,22 +113,101 @@ jobs:
         run: |
           curl -fsSL "https://github.com/trunk-rs/trunk/releases/download/v0.22.2/trunk-x86_64-unknown-linux-gnu.tar.gz" | tar -xz -C "$HOME/.cargo/bin"
           curl -fsSL "https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v2.13.0/cargo-tauri-x86_64-unknown-linux-gnu.tar.gz" | tar -xz -C "$HOME/.cargo/bin"
-      - name: Build Tauri 2 + Pure-Rust WASM Linux .deb package
+      - name: Build Tauri 2 + Pure-Rust WASM Linux .deb and .AppImage packages
         working-directory: apps/desktop/src-tauri
         env:
           RUSTFLAGS: "--remap-path-prefix=${{ github.workspace }}=/paperbat"
-        run: cargo tauri build --bundles deb
-      - name: Collect .deb package
+        run: cargo tauri build --bundles deb,appimage
+      - name: Collect Linux packages
         run: |
           mkdir -p assets
           cp target/release/bundle/deb/*.deb assets/
+          cp target/release/bundle/appimage/*.AppImage assets/
       - uses: actions/upload-artifact@v7
         with:
           name: desktop-linux
           path: assets/*
 
+  build-desktop-macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-latest, target: aarch64-apple-darwin }
+          - { os: macos-latest, target: x86_64-apple-darwin }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }},wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Trunk & cargo-tauri
+        run: |
+          curl -fsSL "https://github.com/trunk-rs/trunk/releases/download/v0.22.2/trunk-aarch64-apple-darwin.tar.gz" | tar -xz -C "$HOME/.cargo/bin"
+          curl -fsSL "https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v2.13.0/cargo-tauri-aarch64-apple-darwin.tar.gz" | tar -xz -C "$HOME/.cargo/bin"
+      - name: Build Tauri 2 + Pure-Rust WASM macOS .dmg
+        working-directory: apps/desktop/src-tauri
+        env:
+          RUSTFLAGS: "--remap-path-prefix=${{ github.workspace }}=/paperbat"
+        run: cargo tauri build --target ${{ matrix.target }} --bundles dmg
+      - name: Collect .dmg package
+        run: |
+          mkdir -p assets
+          cp "target/${{ matrix.target }}/release/bundle/dmg/"*.dmg assets/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: desktop-macos-${{ matrix.target }}
+          path: assets/*
+
+  build-desktop-android:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Install Android SDK and NDK
+        run: |
+          export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
+          SDKMANAGER="$(find "$ANDROID_HOME" -type f -path '*/bin/sdkmanager' -print -quit)"
+          if [ -z "$SDKMANAGER" ]; then
+            echo "::error::sdkmanager was not found under $ANDROID_HOME"
+            exit 1
+          fi
+          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
+          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses <<< y
+          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" "platform-tools" "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - name: Install Trunk & cargo-tauri
+        run: |
+          cargo install trunk --version 0.22.2 --locked
+          cargo install tauri-cli --version 2.13.0 --locked
+      - name: Initialize Tauri Android project
+        working-directory: apps/desktop/src-tauri
+        run: cargo tauri android init --ci
+      - name: Build Paperbat Android APK (arm64)
+        working-directory: apps/desktop/src-tauri
+        env:
+          RUSTFLAGS: "--remap-path-prefix=${{ github.workspace }}=/paperbat"
+        run: cargo tauri android build --apk --target aarch64
+      - uses: actions/upload-artifact@v7
+        with:
+          name: desktop-android-arm64
+          path: apps/desktop/src-tauri/gen/android/app/build/outputs/apk/**/*.apk
+          if-no-files-found: error
+
   publish:
-    needs: [build-cli, build-desktop-windows, build-desktop-linux]
+    needs: [build-cli, build-desktop-windows, build-desktop-linux, build-desktop-macos, build-desktop-android]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

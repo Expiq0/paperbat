@@ -21,6 +21,7 @@ pub struct OpenTab {
     pub redo_stack: Vec<String>,
     pub dirty: bool,
     pub initial_tool: Option<String>,
+    pub initial_tool_seq: u64,
 }
 
 #[derive(Debug, Clone, PartialEq)]
